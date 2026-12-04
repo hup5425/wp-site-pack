@@ -146,3 +146,54 @@
 	border: none; background: none; cursor: pointer; font-size: 16px; line-height: 1; padding: 0 5px; color: #0a4b78; border-radius: 50%;
 }
 .wsp-label-x:hover { background: #d0e3f5; color: #b32d2e; }
+
+/* ── 애드 프로텍터 설정 화면(0.5.5) — 넓게 · 촘촘하게. 이 모듈 안에서만 먹는다(.wsp-adp). ── */
+.wsp-wrap:has(.wsp-adp) { max-width: 1560px; }
+.wsp-wrap:has(.wsp-adp) .wsp-row--toggle { padding: 10px 16px; margin: 10px 0; }
+.wsp-wrap:has(.wsp-adp) .wsp-row--toggle .wsp-row-help { display: inline; margin-left: 8px; }
+.wsp-wrap:has(.wsp-adp) .wsp-row--toggle .wsp-row-label strong { display: inline; }
+.wsp-wrap:has(.wsp-adp) .wsp-settings-form { padding: 16px 18px 16px; }
+.wsp-wrap:has(.wsp-adp) .wsp-settings-foot { margin-top: 12px; }
+.wsp-wrap:has(.wsp-adp) .wsp-settings-foot .button-hero { min-height: 36px; line-height: 34px; padding: 0 22px; font-size: 14px; }
+.wsp-adp em { font-style: normal; color: #787c82; font-size: 12px; margin-left: 4px; }
+.wsp-adp-stats { display: flex; flex-wrap: wrap; gap: 10px; align-items: stretch; margin-bottom: 12px; }
+.wsp-adp-stat { flex: 1 1 130px; background: #f6f7f7; border: 1px solid #e2e4e7; border-radius: 8px; padding: 9px 14px; }
+.wsp-adp-stat b { display: block; font-size: 22px; line-height: 1.2; color: #1d2327; }
+.wsp-adp-stat span { font-size: 12px; color: #646970; }
+.wsp-adp-meta { flex: 0 0 auto; align-self: center; font-size: 12px; color: #646970; line-height: 1.7; padding: 0 4px; }
+.wsp-adp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 12px; }
+.wsp-adp-card { border: 1px solid #e2e4e7; border-radius: 8px; padding: 10px 16px 12px; }
+.wsp-adp-card h3, .wsp-adp-loghead h3 { margin: 2px 0 8px; font-size: 14px; }
+.wsp-adp-f { display: grid; grid-template-columns: 74px 1fr; gap: 10px; align-items: center; padding: 5px 0; }
+.wsp-adp-f > label { font-weight: 600; font-size: 13px; }
+.wsp-adp-f input[type=number] { width: 68px; }
+.wsp-adp-f > div { min-width: 0; }
+.wsp-adp-f input.wsp-wide { width: 100%; min-width: 0; box-sizing: border-box; font-family: inherit; font-size: 13px; }
+.wsp-adp .wsp-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.wsp-adp .wsp-picker-list { margin-top: 0; }
+.wsp-adp-more { margin: 10px 0 0; border: 1px solid #e2e4e7; border-radius: 8px; padding: 8px 16px; }
+.wsp-adp-more summary { cursor: pointer; font-size: 13px; color: #50575e; }
+.wsp-adp-inline { display: flex; flex-wrap: wrap; gap: 8px 22px; align-items: center; padding: 10px 0 4px; font-size: 13px; }
+.wsp-adp-inline input[type=text] { width: 220px; }
+.wsp-adp-loghead { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 18px 0 6px; }
+.wsp-adp-loghead h3 { margin: 0; }
+.wsp-adp-loghead h3 span { font-weight: 400; color: #646970; font-size: 12px; margin-left: 4px; }
+.wsp-adp-clear { font-size: 12px; color: #b32d2e; }
+.wsp-adp-empty { color: #646970; margin: 6px 0; }
+.wsp-adp-tablewrap { overflow-x: auto; border: 1px solid #e2e4e7; border-radius: 8px; }
+.wsp-adp-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.wsp-adp-table th { text-align: left; background: #f6f7f7; padding: 7px 10px; font-size: 12px; color: #50575e; white-space: nowrap; border-bottom: 1px solid #e2e4e7; }
+.wsp-adp-table td { padding: 6px 10px; border-bottom: 1px solid #f0f0f1; vertical-align: middle; line-height: 1.45; }
+.wsp-adp-table tr:last-child td { border-bottom: none; }
+.wsp-adp-table tr:hover td { background: #fbfbfc; }
+.wsp-adp-table tr.is-perma td { background: #fcf0f1; }
+.wsp-adp-table .nowrap { white-space: nowrap; }
+.wsp-adp-table small { color: #646970; }
+.wsp-adp-table code { font-size: 12px; background: none; padding: 0; }
+.wsp-adp-page { max-width: 300px; }
+.wsp-adp-page a { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }
+.wsp-adp-tag { display: inline-block; font-size: 11px; line-height: 1.5; padding: 0 6px; border-radius: 9px; background: #f0f6fc; color: #0a4b78; margin-left: 3px; }
+.wsp-adp-tag.warn { background: #fcf0f1; color: #b32d2e; }
+.wsp-adp-act .button { margin-left: 3px; }
+.wsp-adp-perma { color: #b32d2e !important; border-color: #e0a8a9 !important; }
+.wsp-adp-foot { color: #787c82; font-size: 12px; margin: 10px 0 0; }

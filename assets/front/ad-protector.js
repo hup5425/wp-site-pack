@@ -49,6 +49,21 @@
 		} ).then( function ( r ) { return r.json(); } );
 	}
 
+	/** 이 방문이 처음 들어온 곳(바깥 주소). 사이트 안에서 옮겨 다녀도 처음 것을 기억한다 — 차단 기록의 «유입» 칸. */
+	function firstRef() {
+		var r = '';
+		try { r = window.sessionStorage.getItem( 'wsp_adp_r' ) || ''; } catch ( e ) {}
+		return r;
+	}
+	( function rememberRef() {
+		try {
+			if ( window.sessionStorage.getItem( 'wsp_adp_r' ) !== null ) { return; }
+			var r = document.referrer || '';
+			if ( r && r.indexOf( location.protocol + '//' + location.host ) === 0 ) { r = ''; }
+			window.sessionStorage.setItem( 'wsp_adp_r', r.slice( 0, 300 ) );
+		} catch ( e ) {}
+	} )();
+
 	function localBlocked() {
 		var until = parseInt( lsGet( K_BLOCK ) || '0', 10 );
 		if ( until && until > Date.now() ) { return true; }
@@ -101,7 +116,7 @@
 			lastReport = now;
 			over = countLocal();
 		}
-		post( cfg.click, { nonce: nonce, over: over ? '1' : '0' } ).then( function ( res ) {
+		post( cfg.click, { nonce: nonce, over: over ? '1' : '0', ref: firstRef() } ).then( function ( res ) {
 			if ( ! res ) { return; }
 			if ( res.success && res.data && res.data.blocked ) {
 				stopped = true; // 차단된 뒤에는 이 페이지에서 더 보고하지 않는다.

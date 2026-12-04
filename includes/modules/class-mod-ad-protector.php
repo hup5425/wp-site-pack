@@ -21,6 +21,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class WSP_Mod_Ad_Protector extends WSP_Module {
 
+	/** 차단 기록 표 버전 — 2: 지역·통신사·눌린 글·유입·기기·차단 방식 칸(0.5.5). */
+	const DB_VER = 2;
+
 	public function id()   { return 'ad_protector'; }
 	public function name() { return '애드 프로텍터'; }
 	public function desc() { return '광고를 반복 클릭하는 IP를 감지·차단해 무효 클릭을 줄입니다.'; }
@@ -59,14 +62,31 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 			clicks INT UNSIGNED NOT NULL DEFAULT 0,
 			blocked_at DATETIME NOT NULL,
 			expires_at DATETIME NULL,
+			region VARCHAR(60) NOT NULL DEFAULT '',
+			city VARCHAR(60) NOT NULL DEFAULT '',
+			isp VARCHAR(120) NOT NULL DEFAULT '',
+			net VARCHAR(30) NOT NULL DEFAULT '',
+			page VARCHAR(255) NOT NULL DEFAULT '',
+			src VARCHAR(120) NOT NULL DEFAULT '',
+			ua VARCHAR(80) NOT NULL DEFAULT '',
+			how VARCHAR(10) NOT NULL DEFAULT '',
 			PRIMARY KEY (id),
 			KEY ip_hash (ip_hash)
 		) {$charset};";
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 		dbDelta( $sql );
+		update_option( 'wsp_adp_db', self::DB_VER );
+	}
+
+	/** 표 모양이 바뀐 버전으로 올라왔으면 칸을 더한다(모듈을 껐다 켜지 않아도). */
+	protected function maybe_upgrade_table() {
+		if ( (int) get_option( 'wsp_adp_db', 0 ) !== self::DB_VER ) {
+			$this->on_activate();
+		}
 	}
 
 	public function register() {
+		$this->maybe_upgrade_table();
 		// 프런트: 광고 클릭 감지 스크립트(방문자와 무관한 설정만 실어 보낸다).
 		add_action( 'wp_enqueue_scripts', array( $this, 'assets' ) );
 		// 머리 맨 앞: 이 브라우저가 차단돼 있으면 광고 요청 자체를 멈춘다(애드센스 로더보다 먼저 나가야 한다).
@@ -282,33 +302,186 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 			if ( $count <= max( 1, (int) $s['max_clicks'] ) ) {
 				$this->bump( 'over' );
 			}
-			$this->block_ip( $ip, $hash, $count );
+			$this->block_ip( $ip, $hash, $count, $count <= max( 1, (int) $s['max_clicks'] ) ? 'browser' : 'ip' );
 			wp_send_json_success( array( 'blocked' => 1, 'text' => $s['modal_text'], 'ttl' => $this->block_ttl() ) );
 		}
 		wp_send_json_success( array( 'blocked' => 0 ) );
 	}
 
-	protected function block_ip( $ip, $hash, $clicks ) {
+	protected function block_ip( $ip, $hash, $clicks, $how = 'ip' ) {
 		global $wpdb;
 		$s       = $this->settings();
 		$country = WSP_Stats_Bridge::country_code( $ip );
 		$expires = $s['unblock_days'] > 0
 			? gmdate( 'Y-m-d H:i:s', current_time( 'timestamp' ) + (int) $s['unblock_days'] * DAY_IN_SECONDS )
 			: null;
+		$info = $this->ip_info( array( $ip ) );
+		$info = isset( $info[ $ip ] ) ? $info[ $ip ] : array();
+		// 눌린 글 = 이 보고를 보낸 페이지(브라우저가 붙이는 Referer). 유입 = 그 방문이 처음 들어온 곳(JS 가 보낸다).
+		$page = isset( $_SERVER['HTTP_REFERER'] ) ? esc_url_raw( wp_unslash( $_SERVER['HTTP_REFERER'] ) ) : '';
+		$ref  = isset( $_POST['ref'] ) ? esc_url_raw( wp_unslash( $_POST['ref'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
+		$ua   = isset( $_SERVER['HTTP_USER_AGENT'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ) ) : '';
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		$wpdb->insert( $this->table(), array(
 			'ip_hash'    => $hash,
 			'ip'         => $ip,
-			'country'    => $country,
+			'country'    => $country ? $country : ( isset( $info['cc'] ) ? $info['cc'] : '' ),
 			'clicks'     => (int) $clicks,
 			'blocked_at' => current_time( 'mysql' ),
 			'expires_at' => $expires,
+			'region'     => isset( $info['region'] ) ? $info['region'] : '',
+			'city'       => isset( $info['city'] ) ? $info['city'] : '',
+			'isp'        => isset( $info['isp'] ) ? $info['isp'] : '',
+			'net'        => isset( $info['net'] ) ? $info['net'] : '',
+			'page'       => mb_substr( (string) wp_parse_url( $page, PHP_URL_PATH ) . ( wp_parse_url( $page, PHP_URL_QUERY ) ? '?' . wp_parse_url( $page, PHP_URL_QUERY ) : '' ), 0, 255 ),
+			'src'        => mb_substr( self::source_label( $ref ), 0, 120 ),
+			'ua'         => mb_substr( self::ua_label( $ua ), 0, 80 ),
+			'how'        => 'browser' === $how ? 'browser' : 'ip',
 		) );
 
 		// CloudFlare 연동(옵션): 엣지에서 IP 차단.
 		if ( ! empty( $s['use_cf'] ) && $s['cf_token'] && $s['cf_zone'] ) {
 			$this->cf_block( $ip, $s['cf_token'], $s['cf_zone'] );
 		}
+	}
+
+	/**
+	 * IP 의 지역·통신사·회선 종류. ip-api.com 묶음 조회(한 번에 100개까지 · 무료는 http 뿐 · 분당 15번).
+	 * 방문자통계 플러그인이 국가 판별에 쓰는 곳과 같다. 실패하면 빈 배열 — 차단은 그대로 된다.
+	 *
+	 * @param string[] $ips
+	 * @return array ip => array( region, city, isp, net, cc )
+	 */
+	protected function ip_info( $ips ) {
+		$ips = array_values( array_unique( array_filter( array_map( 'strval', (array) $ips ) ) ) );
+		if ( ! $ips ) {
+			return array();
+		}
+		$body = array();
+		foreach ( array_slice( $ips, 0, 100 ) as $ip ) {
+			$body[] = array( 'query' => $ip, 'fields' => 'status,countryCode,regionName,city,isp,org,mobile,proxy,hosting,query' );
+		}
+		$res = wp_remote_post( 'http://ip-api.com/batch', array(
+			'timeout' => 4,
+			'headers' => array( 'Content-Type' => 'application/json' ),
+			'body'    => wp_json_encode( $body ),
+		) );
+		if ( is_wp_error( $res ) || 200 !== (int) wp_remote_retrieve_response_code( $res ) ) {
+			return array();
+		}
+		$rows = json_decode( wp_remote_retrieve_body( $res ), true );
+		$out  = array();
+		foreach ( (array) $rows as $r ) {
+			if ( ! is_array( $r ) || empty( $r['query'] ) || 'success' !== ( $r['status'] ?? '' ) ) {
+				continue;
+			}
+			$net = array();
+			if ( ! empty( $r['mobile'] ) )  { $net[] = '모바일'; }
+			if ( ! empty( $r['proxy'] ) )   { $net[] = 'VPN·프록시'; }
+			if ( ! empty( $r['hosting'] ) ) { $net[] = '서버 회선'; }
+			$isp = (string) ( $r['isp'] ?? '' );
+			if ( '' === $isp ) { $isp = (string) ( $r['org'] ?? '' ); }
+			$out[ $r['query'] ] = array(
+				'region' => mb_substr( self::region_ko( sanitize_text_field( (string) ( $r['regionName'] ?? '' ) ) ), 0, 60 ),
+				'city'   => mb_substr( sanitize_text_field( (string) ( $r['city'] ?? '' ) ), 0, 60 ),
+				'isp'    => mb_substr( sanitize_text_field( $isp ), 0, 120 ),
+				'net'    => $net ? implode( ',', $net ) : '일반',
+				'cc'     => strtoupper( substr( preg_replace( '/[^A-Za-z]/', '', (string) ( $r['countryCode'] ?? '' ) ), 0, 2 ) ),
+			);
+		}
+		return $out;
+	}
+
+	/** ip-api 는 한국어 이름을 주지 않는다 — 우리나라 시·도만 한글로 바꾼다(시·군·구는 로마자 그대로). */
+	public static function region_ko( $name ) {
+		$map = array(
+			'Seoul' => '서울', 'Busan' => '부산', 'Daegu' => '대구', 'Incheon' => '인천', 'Gwangju' => '광주', 'Daejeon' => '대전',
+			'Ulsan' => '울산', 'Sejong' => '세종', 'Sejong-si' => '세종', 'Gyeonggi-do' => '경기', 'Gangwon-do' => '강원', 'Gangwon' => '강원',
+			'North Chungcheong' => '충북', 'South Chungcheong' => '충남', 'North Jeolla' => '전북', 'Jeonbuk' => '전북', 'South Jeolla' => '전남',
+			'North Gyeongsang' => '경북', 'South Gyeongsang' => '경남', 'Jeju-do' => '제주', 'Jeju' => '제주',
+			'Chungcheongbuk-do' => '충북', 'Chungcheongnam-do' => '충남', 'Jeollabuk-do' => '전북', 'Jeollanam-do' => '전남',
+			'Gyeongsangbuk-do' => '경북', 'Gyeongsangnam-do' => '경남',
+		);
+		return isset( $map[ $name ] ) ? $map[ $name ] : $name;
+	}
+
+	/** 유입 주소 → 사람이 읽는 이름(네이버 블로그는 블로그 아이디까지). */
+	public static function source_label( $ref ) {
+		$ref = trim( (string) $ref );
+		if ( '' === $ref ) {
+			return '직접·알 수 없음';
+		}
+		$host = strtolower( (string) wp_parse_url( $ref, PHP_URL_HOST ) );
+		$path = (string) wp_parse_url( $ref, PHP_URL_PATH );
+		$qs   = (string) wp_parse_url( $ref, PHP_URL_QUERY );
+		if ( '' === $host ) {
+			return '직접·알 수 없음';
+		}
+		if ( preg_match( '/(^|\.)blog\.naver\.com$/', $host ) ) {
+			$id = '';
+			// 주소 모양 둘: /아이디/글번호 · /PostView.naver?blogId=아이디
+			if ( preg_match( '/(?:^|&)blogId=([A-Za-z0-9_\-]+)/', $qs, $m ) ) {
+				$id = $m[1];
+			} elseif ( preg_match( '#^/([A-Za-z0-9_\-]{3,})(?:/|$)#', $path, $m ) ) {
+				$id = $m[1];
+			}
+			return '네이버 블로그' . ( $id ? ' ' . $id : '' );
+		}
+		$map = array(
+			'cafe.naver.com'     => '네이버 카페',
+			'search.naver.com'   => '네이버 검색',
+			'naver.com'          => '네이버',
+			'search.daum.net'    => '다음 검색',
+			'daum.net'           => '다음',
+			'google.'            => '구글',
+			'bing.com'           => '빙',
+			'kakao.com'          => '카카오',
+			'tistory.com'        => '티스토리',
+			'youtube.com'        => '유튜브',
+			'facebook.com'       => '페이스북',
+			'instagram.com'      => '인스타그램',
+			't.co'               => 'X(트위터)',
+		);
+		foreach ( $map as $needle => $label ) {
+			if ( false !== strpos( $host, $needle ) ) {
+				return $label;
+			}
+		}
+		$mine = strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
+		if ( $host === $mine ) {
+			return '사이트 안에서 이동';
+		}
+		return preg_replace( '/^(www|m)\./', '', $host );
+	}
+
+	/** User-Agent → «안드로이드 · 네이버 앱» 같은 짧은 말. */
+	public static function ua_label( $ua ) {
+		$ua = (string) $ua;
+		if ( '' === $ua ) {
+			return '';
+		}
+		if ( false !== stripos( $ua, 'iPhone' ) )        { $os = '아이폰'; }
+		elseif ( false !== stripos( $ua, 'iPad' ) )      { $os = '아이패드'; }
+		elseif ( false !== stripos( $ua, 'Android' ) )   { $os = '안드로이드'; }
+		elseif ( false !== stripos( $ua, 'Windows' ) )   { $os = '윈도우'; }
+		elseif ( false !== stripos( $ua, 'Macintosh' ) ) { $os = '맥'; }
+		elseif ( false !== stripos( $ua, 'Linux' ) )     { $os = '리눅스'; }
+		else                                             { $os = '기타'; }
+
+		if ( false !== stripos( $ua, 'NAVER(' ) )            { $app = '네이버 앱'; }
+		elseif ( false !== stripos( $ua, 'KAKAOTALK' ) )     { $app = '카카오톡'; }
+		elseif ( false !== stripos( $ua, 'DaumApps' ) )      { $app = '다음 앱'; }
+		elseif ( false !== stripos( $ua, 'FBAN' ) || false !== stripos( $ua, 'FBAV' ) ) { $app = '페이스북 앱'; }
+		elseif ( false !== stripos( $ua, 'Instagram' ) )     { $app = '인스타그램 앱'; }
+		elseif ( false !== stripos( $ua, 'SamsungBrowser' ) ){ $app = '삼성 인터넷'; }
+		elseif ( false !== stripos( $ua, 'Whale' ) )         { $app = '웨일'; }
+		elseif ( false !== stripos( $ua, 'Edg' ) )           { $app = '엣지'; }
+		elseif ( preg_match( '/; wv\)/', $ua ) )             { $app = '앱 안 브라우저'; }
+		elseif ( false !== stripos( $ua, 'CriOS' ) || false !== stripos( $ua, 'Chrome' ) ) { $app = '크롬'; }
+		elseif ( false !== stripos( $ua, 'Firefox' ) )       { $app = '파이어폭스'; }
+		elseif ( false !== stripos( $ua, 'Safari' ) )        { $app = '사파리'; }
+		else                                                 { $app = '기타'; }
+		return $os . ' · ' . $app;
 	}
 
 	protected function cf_block( $ip, $token, $zone ) {
@@ -355,6 +528,22 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 			}
 			// 방문자 브라우저에 적혀 있는 차단 표시도 다음 방문 때 지워지게 한다.
 			update_option( 'wsp_adp_epoch', $this->epoch() + 1, false );
+		}
+
+		// 차단 기록 한 줄의 [해제] · [영구 차단] 단추(값 = 줄 번호).
+		if ( ! empty( $input['adp_unblock'] ) || ! empty( $input['adp_perma'] ) ) {
+			global $wpdb;
+			$table = $this->table();
+			if ( ! empty( $input['adp_unblock'] ) ) {
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+				$wpdb->delete( $table, array( 'id' => (int) $input['adp_unblock'] ), array( '%d' ) );
+				// 그 방문자 브라우저에 적혀 있는 차단 표시도 풀리게 한다. (IP 가 바뀌어 브라우저 쪽에서만 막혀 있던
+				// 다른 방문자도 같이 풀린다 — 서버가 막고 있는 IP 는 다음 방문 때 다시 표시가 선다.)
+				update_option( 'wsp_adp_epoch', $this->epoch() + 1, false );
+			} else {
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET expires_at = NULL WHERE id = %d", (int) $input['adp_perma'] ) );
+			}
 		}
 
 		$parse_ips = function ( $raw ) {
@@ -419,116 +608,190 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 		), ARRAY_A );
 	}
 
-	public function render_settings() {
-		$s = $this->settings();
-		// '연결됨' 은 통계 플러그인의 그 함수를 **실제로 찾았을 때만** 뜬다(클래스만 있는지 보지 않는다).
-		$reuse = array();
-		if ( WSP_Stats_Bridge::has_client_ip() ) {
-			$reuse[] = 'IP 판정 재사용';
+	/** 옛 차단 기록(0.5.4 까지)에는 지역·통신사가 없다 — 화면을 열 때 한 번에 채운다(묶음 조회 한 번). */
+	protected function backfill_ip_info( $rows ) {
+		$need = array();
+		foreach ( $rows as $r ) {
+			if ( '' === (string) ( $r['isp'] ?? '' ) && '' === (string) ( $r['net'] ?? '' ) && ! empty( $r['ip'] ) ) {
+				$need[] = $r['ip'];
+			}
 		}
-		if ( WSP_Stats_Bridge::has_geo() ) {
-			$reuse[] = '국가 재사용';
+		if ( ! $need || get_transient( 'wsp_adp_fill' ) ) {
+			return $rows;
 		}
-		$bridge = $reuse ? '연결됨(' . implode( ' · ', $reuse ) . ')' : '미연결(자체 수집으로 동작)';
-		$now_ip = $this->client_ip();
-		?>
-		<div class="wsp-note">통계 플러그인: <strong><?php echo esc_html( $bridge ); ?></strong></div>
-		<div class="wsp-note">지금 이 화면에서 보이는 내 IP: <strong><?php echo esc_html( $now_ip ? $now_ip : '알 수 없음' ); ?></strong>
-			(허용 IP 칸에 넣을 값입니다. 프록시/CDN 설정을 바꾸면 이 값도 바뀝니다.)</div>
+		set_transient( 'wsp_adp_fill', 1, 5 * MINUTE_IN_SECONDS ); // 조회가 실패해도 화면을 열 때마다 두드리지 않게.
+		$info = $this->ip_info( $need );
+		if ( ! $info ) {
+			return $rows;
+		}
+		global $wpdb;
+		foreach ( $rows as $i => $r ) {
+			if ( isset( $info[ $r['ip'] ] ) && '' === (string) ( $r['isp'] ?? '' ) && '' === (string) ( $r['net'] ?? '' ) ) {
+				$x = $info[ $r['ip'] ];
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+				$wpdb->update( $this->table(), array( 'region' => $x['region'], 'city' => $x['city'], 'isp' => $x['isp'], 'net' => $x['net'] ), array( 'id' => (int) $r['id'] ) );
+				$rows[ $i ] = array_merge( $r, array( 'region' => $x['region'], 'city' => $x['city'], 'isp' => $x['isp'], 'net' => $x['net'] ) );
+			}
+		}
+		return $rows;
+	}
 
-		<div class="wsp-row">
-			<div class="wsp-row-label"><strong>최대 허용 클릭 수 / 감지 시간</strong>
-				<span class="wsp-row-help">한 방문자(IP 또는 같은 브라우저)가 이 시간 안에 광고를 이 횟수보다 많이 누르면 차단. 1 이면 두 번째 클릭에서 차단됩니다.</span></div>
-			<div class="wsp-row-control">
-				<input type="number" name="max_clicks" min="1" max="100" value="<?php echo esc_attr( $s['max_clicks'] ); ?>"> 회 /
-				<input type="number" name="window_min" min="1" max="1440" value="<?php echo esc_attr( $s['window_min'] ); ?>"> 분
-			</div>
-		</div>
-		<div class="wsp-row">
-			<div class="wsp-row-label"><strong>차단 자동 해제(일)</strong>
-				<span class="wsp-row-help">0 이면 영구 차단.</span></div>
-			<div class="wsp-row-control"><input type="number" name="unblock_days" min="0" max="3650" value="<?php echo esc_attr( $s['unblock_days'] ); ?>"> 일</div>
-		</div>
-		<?php
-		// 켜면 방문자의 진짜 IP 를 전달 헤더(CF-Connecting-IP 등)에서 읽는다. 끄면 서버가 직접 본 접속 주소만 쓴다 —
-		// 이 값은 아무나 지어낼 수 없어 더 안전하다. CDN 뒤인데 꺼 두면 방문자가 모두 같은 IP 로 보여 엉뚱한 차단이 난다.
-		// (예전에는 이 설명이 화면에 다 나와 세로로 길었다 — 사장님 지적 2026-12-04.)
+	public function render_settings() {
+		$s      = $this->settings();
+		$names  = $this->countries();
+		$now_ip = $this->client_ip();
+		$blocks = $this->backfill_ip_info( $this->recent_blocks( 100 ) );
+		$daily  = get_option( 'wsp_adp_daily', array() );
+		$daily  = is_array( $daily ) ? $daily : array();
+		$today  = current_time( 'Y-m-d' );
+		$yday   = gmdate( 'Y-m-d', current_time( 'timestamp' ) - DAY_IN_SECONDS );
+		$num    = function ( $day, $k ) use ( $daily ) {
+			return isset( $daily[ $day ][ $k ] ) ? (int) $daily[ $day ][ $k ] : 0;
+		};
+		$active = 0;
+		$now    = current_time( 'mysql' );
+		foreach ( $blocks as $b ) {
+			if ( empty( $b['expires_at'] ) || $b['expires_at'] > $now ) {
+				$active++;
+			}
+		}
+		$stats_on = WSP_Stats_Bridge::has_client_ip() || WSP_Stats_Bridge::has_geo();
 		?>
-		<div class="wsp-row">
-			<div class="wsp-row-label"><strong>프록시/CDN 뒤에 있음</strong>
-				<span class="wsp-row-help">Cloudflare 같은 CDN·프록시를 쓰는 사이트만 켭니다.</span></div>
-			<div class="wsp-row-control">
-				<label><input type="checkbox" name="proxy_cdn" value="1" <?php checked( $s['proxy_cdn'], 1 ); ?>> 프록시/CDN 뒤에 있음</label>
+		<div class="wsp-adp">
+			<div class="wsp-adp-stats">
+				<div class="wsp-adp-stat"><b><?php echo (int) ( $num( $today, 'clicks' ) + $num( $today, 'refused' ) ); ?></b><span>오늘 감지한 광고 클릭</span></div>
+				<div class="wsp-adp-stat"><b><?php echo (int) $num( $today, 'blocks' ); ?></b><span>오늘 새로 차단</span></div>
+				<div class="wsp-adp-stat"><b><?php echo (int) ( $num( $yday, 'clicks' ) + $num( $yday, 'refused' ) ); ?></b><span>어제 감지한 클릭</span></div>
+				<div class="wsp-adp-stat"><b><?php echo (int) $num( $yday, 'blocks' ); ?></b><span>어제 새로 차단</span></div>
+				<div class="wsp-adp-stat"><b><?php echo (int) $active; ?></b><span>지금 차단 중</span></div>
+				<div class="wsp-adp-meta">
+					내 IP <code><?php echo esc_html( $now_ip ? $now_ip : '알 수 없음' ); ?></code><br>
+					방문자통계 <?php echo $stats_on ? '연결됨' : '미연결'; ?>
+				</div>
 			</div>
-		</div>
-		<div class="wsp-row">
-			<div class="wsp-row-label"><strong>CloudFlare 사용</strong>
-				<span class="wsp-row-help">켜면 차단 IP를 CF 엣지에서도 차단(토큰·존 ID 필요).</span></div>
-			<div class="wsp-row-control">
-				<label><input type="checkbox" name="use_cf" value="1" <?php checked( $s['use_cf'], 1 ); ?>> 사용</label><br>
-				API 토큰: <input type="text" name="cf_token" value="<?php echo esc_attr( $s['cf_token'] ); ?>"><br>
-				Zone ID: <input type="text" name="cf_zone" value="<?php echo esc_attr( $s['cf_zone'] ); ?>">
-			</div>
-		</div>
-		<div class="wsp-row">
-			<div class="wsp-row-label"><strong>허용 IP</strong><span class="wsp-row-help">여러 개는 쉼표로 나눕니다.</span></div>
-			<div class="wsp-row-control"><input type="text" class="wsp-wide" name="allow_ips" value="<?php echo esc_attr( implode( ', ', (array) $s['allow_ips'] ) ); ?>"></div>
-		</div>
-		<div class="wsp-row">
-			<div class="wsp-row-label"><strong>차단 IP</strong><span class="wsp-row-help">여러 개는 쉼표로 나눕니다.</span></div>
-			<div class="wsp-row-control"><input type="text" class="wsp-wide" name="block_ips" value="<?php echo esc_attr( implode( ', ', (array) $s['block_ips'] ) ); ?>"></div>
-		</div>
-		<div class="wsp-row">
-			<div class="wsp-row-label"><strong>차단 국가</strong><span class="wsp-row-help">나라를 고르면 아래에 라벨로 붙습니다. 라벨의 × 를 누르면 빠집니다. 저장해야 반영됩니다.</span></div>
-			<div class="wsp-row-control">
-				<?php $names = $this->countries(); ?>
-				<div class="wsp-picker" data-name="block_countries[]">
-					<select class="wsp-picker-select">
-						<option value="">나라 고르기…</option>
-						<?php foreach ( $names as $code => $label ) : ?>
-							<option value="<?php echo esc_attr( $code ); ?>"><?php echo esc_html( $label . ' (' . $code . ')' ); ?></option>
-						<?php endforeach; ?>
-					</select>
-					<div class="wsp-picker-list">
-						<?php foreach ( (array) $s['block_countries'] as $code ) : ?>
-							<span class="wsp-label" data-value="<?php echo esc_attr( $code ); ?>">
-								<?php echo esc_html( ( isset( $names[ $code ] ) ? $names[ $code ] : $code ) . ' (' . $code . ')' ); ?>
-								<button type="button" class="wsp-label-x" aria-label="빼기">×</button>
-								<input type="hidden" name="block_countries[]" value="<?php echo esc_attr( $code ); ?>">
-							</span>
-						<?php endforeach; ?>
+
+			<div class="wsp-adp-grid">
+				<div class="wsp-adp-card">
+					<h3>차단 기준</h3>
+					<div class="wsp-adp-f">
+						<label>허용 클릭</label>
+						<div>
+							<input type="number" name="window_min" min="1" max="1440" value="<?php echo esc_attr( $s['window_min'] ); ?>"> 분 안에
+							<input type="number" name="max_clicks" min="1" max="100" value="<?php echo esc_attr( $s['max_clicks'] ); ?>"> 회까지
+							<em>넘으면 차단 · 1 이면 두 번째 클릭에서</em>
+						</div>
+					</div>
+					<div class="wsp-adp-f">
+						<label>자동 해제</label>
+						<div><input type="number" name="unblock_days" min="0" max="3650" value="<?php echo esc_attr( $s['unblock_days'] ); ?>"> 일 뒤 <em>0 이면 영구 차단</em></div>
+					</div>
+					<div class="wsp-adp-f">
+						<label>안내 문구</label>
+						<div><input type="text" class="wsp-wide" name="modal_text" value="<?php echo esc_attr( $s['modal_text'] ); ?>"></div>
+					</div>
+				</div>
+
+				<div class="wsp-adp-card">
+					<h3>IP · 국가</h3>
+					<div class="wsp-adp-f">
+						<label>허용 IP</label>
+						<div><input type="text" class="wsp-wide" name="allow_ips" placeholder="쉼표로 나눔" value="<?php echo esc_attr( implode( ', ', (array) $s['allow_ips'] ) ); ?>"></div>
+					</div>
+					<div class="wsp-adp-f">
+						<label>차단 IP</label>
+						<div><input type="text" class="wsp-wide" name="block_ips" placeholder="쉼표로 나눔" value="<?php echo esc_attr( implode( ', ', (array) $s['block_ips'] ) ); ?>"></div>
+					</div>
+					<div class="wsp-adp-f">
+						<label>차단 국가</label>
+						<div class="wsp-picker" data-name="block_countries[]">
+							<select class="wsp-picker-select">
+								<option value="">나라 고르기…</option>
+								<?php foreach ( $names as $code => $label ) : ?>
+									<option value="<?php echo esc_attr( $code ); ?>"><?php echo esc_html( $label . ' (' . $code . ')' ); ?></option>
+								<?php endforeach; ?>
+							</select>
+							<div class="wsp-picker-list">
+								<?php foreach ( (array) $s['block_countries'] as $code ) : ?>
+									<span class="wsp-label" data-value="<?php echo esc_attr( $code ); ?>">
+										<?php echo esc_html( ( isset( $names[ $code ] ) ? $names[ $code ] : $code ) . ' (' . $code . ')' ); ?>
+										<button type="button" class="wsp-label-x" aria-label="빼기">×</button>
+										<input type="hidden" name="block_countries[]" value="<?php echo esc_attr( $code ); ?>">
+									</span>
+								<?php endforeach; ?>
+							</div>
+						</div>
 					</div>
 				</div>
 			</div>
-		</div>
-		<div class="wsp-row">
-			<div class="wsp-row-label"><strong>차단 모달 문구</strong></div>
-			<div class="wsp-row-control"><textarea name="modal_text" rows="2"><?php echo esc_textarea( $s['modal_text'] ); ?></textarea></div>
-		</div>
 
-		<div class="wsp-row">
-			<div class="wsp-row-label"><strong>차단 로그</strong></div>
-			<div class="wsp-row-control">
-				<?php $blocks = $this->recent_blocks(); ?>
-				<?php if ( empty( $blocks ) ) : ?>
-					<p>아직 차단 기록이 없습니다.</p>
-				<?php else : ?>
-					<p><label><input type="checkbox" name="clear_blocks" value="1"> <strong>차단 기록 전체 삭제</strong>(저장 시) — 모든 차단 즉시 해제</label></p>
-					<table class="widefat striped"><thead><tr><th>IP</th><th>국가</th><th>클릭</th><th>차단 시각</th><th>해제 예정</th></tr></thead><tbody>
-					<?php foreach ( $blocks as $b ) : ?>
-						<tr>
-							<td><?php echo esc_html( $b['ip'] ); ?></td>
-							<td><?php echo esc_html( $b['country'] ); ?></td>
-							<td><?php echo (int) $b['clicks']; ?></td>
-							<td><?php echo esc_html( $b['blocked_at'] ); ?></td>
-							<td><?php echo esc_html( $b['expires_at'] ?: '영구' ); ?></td>
-						</tr>
-					<?php endforeach; ?>
-					</tbody></table>
+			<?php
+			// «프록시/CDN 뒤에 있음»: 켜면 방문자의 진짜 IP 를 전달 헤더(CF-Connecting-IP 등)에서 읽는다. 끄면 서버가 직접 본 접속 주소만 쓴다 —
+			// 이 값은 아무나 지어낼 수 없어 더 안전하다. CDN 뒤인데 꺼 두면 방문자가 모두 같은 IP 로 보여 엉뚱한 차단이 난다.
+			$cdn_open = ! empty( $s['proxy_cdn'] ) || ! empty( $s['use_cf'] );
+			?>
+			<details class="wsp-adp-more" <?php echo $cdn_open ? 'open' : ''; ?>>
+				<summary>CDN · Cloudflare 를 쓰는 사이트만</summary>
+				<div class="wsp-adp-inline">
+					<label><input type="checkbox" name="proxy_cdn" value="1" <?php checked( $s['proxy_cdn'], 1 ); ?>> 프록시/CDN 뒤에 있음 <em>(방문자 IP 를 전달 헤더에서 읽음)</em></label>
+					<label><input type="checkbox" name="use_cf" value="1" <?php checked( $s['use_cf'], 1 ); ?>> 차단 IP 를 Cloudflare 에서도 차단</label>
+					<label>API 토큰 <input type="text" name="cf_token" value="<?php echo esc_attr( $s['cf_token'] ); ?>"></label>
+					<label>Zone ID <input type="text" name="cf_zone" value="<?php echo esc_attr( $s['cf_zone'] ); ?>"></label>
+				</div>
+			</details>
+
+			<div class="wsp-adp-loghead">
+				<h3>차단 기록 <span><?php echo (int) count( $blocks ); ?>건<?php echo count( $blocks ) >= 100 ? ' (최근 100건)' : ''; ?></span></h3>
+				<?php if ( $blocks ) : ?>
+					<label class="wsp-adp-clear"><input type="checkbox" name="clear_blocks" value="1"> 저장할 때 차단 기록 전체 삭제(모두 해제)</label>
 				<?php endif; ?>
 			</div>
+			<?php if ( empty( $blocks ) ) : ?>
+				<p class="wsp-adp-empty">아직 차단 기록이 없습니다.</p>
+			<?php else : ?>
+				<div class="wsp-adp-tablewrap">
+				<table class="wsp-adp-table">
+					<thead><tr>
+						<th>차단 시각</th><th>IP</th><th>지역 · 통신사</th><th>유입</th><th>눌린 글</th><th>기기</th><th>클릭</th><th>해제 예정</th><th></th>
+					</tr></thead>
+					<tbody>
+					<?php foreach ( $blocks as $b ) :
+						$perma = empty( $b['expires_at'] );
+						$place = trim( ( $b['region'] ?? '' ) . ' ' . ( ( $b['city'] ?? '' ) !== ( $b['region'] ?? '' ) ? ( $b['city'] ?? '' ) : '' ) );
+						$cc    = (string) $b['country'];
+						$net   = (string) ( $b['net'] ?? '' );
+						$page  = (string) ( $b['page'] ?? '' );
+						$ptext = $page ? urldecode( $page ) : '';
+						?>
+						<tr class="<?php echo $perma ? 'is-perma' : ''; ?>">
+							<td class="nowrap"><?php echo esc_html( mysql2date( 'm-d H:i', $b['blocked_at'] ) ); ?></td>
+							<td class="nowrap"><code><?php echo esc_html( $b['ip'] ); ?></code></td>
+							<td>
+								<?php echo esc_html( $place ? $place : ( $cc && isset( $names[ $cc ] ) ? $names[ $cc ] : ( $cc ? $cc : '—' ) ) ); ?>
+								<?php if ( $place && $cc && 'KR' !== $cc ) : ?><span class="wsp-adp-tag warn"><?php echo esc_html( isset( $names[ $cc ] ) ? $names[ $cc ] : $cc ); ?></span><?php endif; ?>
+								<?php if ( ! empty( $b['isp'] ) ) : ?><br><small><?php echo esc_html( $b['isp'] ); ?></small><?php endif; ?>
+								<?php foreach ( array_filter( explode( ',', $net ) ) as $n ) : if ( '일반' === $n ) { continue; } ?>
+									<span class="wsp-adp-tag <?php echo '모바일' === $n ? '' : 'warn'; ?>"><?php echo esc_html( $n ); ?></span>
+								<?php endforeach; ?>
+							</td>
+							<td><?php echo esc_html( ! empty( $b['src'] ) ? $b['src'] : '—' ); ?></td>
+							<td class="wsp-adp-page"><?php if ( $page ) : ?><a href="<?php echo esc_url( home_url( $page ) ); ?>" target="_blank" rel="noopener" title="<?php echo esc_attr( $ptext ); ?>"><?php echo esc_html( $ptext ); ?></a><?php else : ?>—<?php endif; ?></td>
+							<td class="nowrap"><?php echo esc_html( ! empty( $b['ua'] ) ? $b['ua'] : '—' ); ?></td>
+							<td class="nowrap"><?php echo (int) $b['clicks']; ?>회<?php if ( 'browser' === ( $b['how'] ?? '' ) ) : ?> <span class="wsp-adp-tag" title="IP 가 바뀌었지만 같은 브라우저로 센 것">브라우저</span><?php endif; ?></td>
+							<td class="nowrap"><?php echo $perma ? '<strong>영구</strong>' : esc_html( mysql2date( 'm-d', $b['expires_at'] ) ); ?></td>
+							<td class="nowrap wsp-adp-act">
+								<button type="submit" class="button button-small" name="adp_unblock" value="<?php echo (int) $b['id']; ?>">해제</button>
+								<?php if ( ! $perma ) : ?>
+									<button type="submit" class="button button-small wsp-adp-perma" name="adp_perma" value="<?php echo (int) $b['id']; ?>">영구 차단</button>
+								<?php endif; ?>
+							</td>
+						</tr>
+					<?php endforeach; ?>
+					</tbody>
+				</table>
+				</div>
+			<?php endif; ?>
+			<p class="wsp-adp-foot">로그인한 관리자·에디터는 세지 않습니다. 광고를 눌러 포커스가 광고로 넘어간 것을 클릭으로 세며(PC·모바일), 차단된 방문자에게는 다음 페이지부터 광고를 부르지 않습니다. 지역·통신사는 IP 로 짐작한 값이라 틀릴 수 있습니다.</p>
 		</div>
-		<div class="wsp-note">로그인한 관리자·에디터는 <strong>추적/차단에서 제외</strong>됩니다(본인 차단 방지). 광고를 눌러 포커스가 광고로 넘어간 것을 클릭으로 셉니다(PC·모바일). 차단된 방문자에게는 다음 페이지부터 광고를 아예 부르지 않습니다. 그래도 애드 프로텍터는 광고 차단의 무결성을 보장하지 않습니다.</div>
 		<?php
 	}
 }
