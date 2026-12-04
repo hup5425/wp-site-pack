@@ -9,4 +9,5 @@
 	font-size: 24px; line-height: 1; cursor: pointer; color: #888;
 }
 /* 차단 시 광고 숨김 */
+html.wsp-adp-blocked ins.adsbygoogle,
 body.wsp-adp-blocked ins.adsbygoogle { display: none !important; }

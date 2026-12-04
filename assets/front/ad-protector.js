@@ -1,15 +1,38 @@
-/* WP Site Pack — 애드 프로텍터. 실제 광고 클릭만 엄격 감지 + 차단 상태 처리.
+/* WP Site Pack — 애드 프로텍터. 광고 클릭 감지 + 차단 상태 처리.
  *
  * 🔴 페이지 HTML 은 캐시(Breeze)+CDN 으로 25분쯤 여러 사람에게 그대로 나간다.
  *    그래서 HTML 에서 받는 값(WSP_ADP)은 ajax 주소·액션 이름처럼 **누구에게나 같은 것**뿐이고,
- *    "이 사람이 차단 대상인가" 와 nonce 는 페이지가 뜬 뒤 admin-ajax 로 물어서 받는다.
- *    admin-ajax 응답은 캐시되지 않으므로, 캐시된 페이지에서도 판단은 언제나 지금 값이다.
+ *    "이 사람이 차단 대상인가" 와 nonce·허용 횟수는 페이지가 뜬 뒤 admin-ajax 로 물어서 받는다.
+ *
+ * 🔴 광고는 다른 출처의 iframe 이다 — 그 안에서 일어난 mousedown·touchstart·click 은
+ *    우리 문서에 **오지 않는다.** 0.5.0 까지는 «광고 위 mousedown» 을 조건으로 걸어 두어서
+ *    클릭을 거의 하나도 못 셌다(21곳 두 달 반에 차단 1건). 우리가 볼 수 있는 것은
+ *    «포커스가 광고 iframe 으로 넘어갔다» 는 사실뿐이라 그것으로 센다:
+ *      ① 창 blur 때 activeElement 가 광고 iframe            (PC·안드로이드)
+ *      ② 0.4초마다 activeElement 확인 (blur 가 안 오는 경우 — 다른 iframe 에서 광고로 넘어감 등)
+ *      ③ 페이지가 가려질 때(pagehide·visibilitychange) activeElement 가 광고 iframe
+ *         (blur 가 안 오는 모바일 브라우저 — 광고를 눌러 다른 화면으로 넘어가는 순간)
+ *
+ * 🔴 차단은 두 겹이다.
+ *      서버: IP 로 센다(관리자 화면 차단 로그).
+ *      브라우저: localStorage 로 센다 — 통신사 IP 는 수시로 바뀌어 IP 만으로는 같은 사람을 놓친다.
+ *    차단되면 localStorage 에 만료 시각을 적어 두고, 다음 페이지부터는 머리의 작은 스크립트가
+ *    광고 요청 자체를 멈춘다(pauseAdRequests) — 광고가 떴다가 숨는 것이 아니라 아예 안 불린다.
  */
 ( function () {
 	'use strict';
 
-	var cfg   = window.WSP_ADP || {};
-	var nonce = '';
+	var cfg    = window.WSP_ADP || {};
+	var nonce  = '';
+	var max    = 1;        // 시간창 안에 허용하는 클릭 수(상태 응답이 덮어쓴다).
+	var win    = 1800;     // 시간창(초).
+	var K_BLOCK = 'wsp_adp_b'; // 차단 만료 시각(ms).
+	var K_EPOCH = 'wsp_adp_e'; // 차단 기록 «전체 삭제» 횟수 — 서버 값과 다르면 내 차단도 푼다.
+	var K_CLICK = 'wsp_adp_c'; // 최근 클릭 시각 목록(JSON).
+
+	function lsGet( k ) { try { return window.localStorage.getItem( k ); } catch ( e ) { return null; } }
+	function lsSet( k, v ) { try { window.localStorage.setItem( k, v ); } catch ( e ) {} }
+	function lsDel( k ) { try { window.localStorage.removeItem( k ); } catch ( e ) {} }
 
 	function post( action, extra ) {
 		var body = new URLSearchParams();
@@ -21,12 +44,31 @@
 			method: 'POST',
 			body: body,
 			credentials: 'same-origin',
-			cache: 'no-store'
+			cache: 'no-store',
+			keepalive: true // 광고를 눌러 페이지를 떠나는 중에도 보고가 끊기지 않게.
 		} ).then( function ( r ) { return r.json(); } );
 	}
 
+	function localBlocked() {
+		var until = parseInt( lsGet( K_BLOCK ) || '0', 10 );
+		if ( until && until > Date.now() ) { return true; }
+		if ( until ) { lsDel( K_BLOCK ); }
+		return false;
+	}
+
+	function setBlocked( ttlSec ) {
+		var ttl = parseInt( ttlSec, 10 );
+		if ( ! ttl || ttl < 60 ) { ttl = 86400; }
+		lsSet( K_BLOCK, String( Date.now() + ttl * 1000 ) );
+	}
+
 	function showBlocked( text ) {
-		document.body.classList.add( 'wsp-adp-blocked' ); // 광고 숨김.
+		document.documentElement.classList.add( 'wsp-adp-blocked' ); // 광고 숨김.
+		// 안내창은 한 번 방문에 한 번만(페이지마다 띄우지 않는다).
+		try {
+			if ( window.sessionStorage.getItem( 'wsp_adp_m' ) ) { return; }
+			window.sessionStorage.setItem( 'wsp_adp_m', '1' );
+		} catch ( e ) {}
 		if ( document.getElementById( 'wsp-adp-modal' ) ) { return; }
 		var m = document.createElement( 'div' );
 		m.id = 'wsp-adp-modal';
@@ -37,16 +79,30 @@
 		document.body.appendChild( m );
 	}
 
+	/** 이 브라우저의 시간창 안 클릭 수에 방금 것을 더하고, 허용 횟수를 넘었는지 돌려준다. */
+	function countLocal() {
+		var now = Date.now();
+		var list = [];
+		try { list = JSON.parse( lsGet( K_CLICK ) || '[]' ) || []; } catch ( e ) { list = []; }
+		if ( ! Array.isArray( list ) ) { list = []; }
+		list = list.filter( function ( t ) { return typeof t === 'number' && now - t < win * 1000; } );
+		list.push( now );
+		lsSet( K_CLICK, JSON.stringify( list.slice( -50 ) ) );
+		return list.length > max;
+	}
+
 	var lastReport = 0;
-	function reportClick( retried ) {
+	function reportClick( retried, over ) {
 		if ( ! retried ) {
 			var now = Date.now();
-			if ( now - lastReport < 1000 ) { return; } // 중복 방지.
+			if ( now - lastReport < 1000 ) { return; } // 같은 클릭이 두 길로 잡히는 것 방지.
 			lastReport = now;
+			over = countLocal();
 		}
-		post( cfg.click, { nonce: nonce } ).then( function ( res ) {
+		post( cfg.click, { nonce: nonce, over: over ? '1' : '0' } ).then( function ( res ) {
 			if ( ! res ) { return; }
 			if ( res.success && res.data && res.data.blocked ) {
+				setBlocked( res.data.ttl );
 				showBlocked( res.data.text );
 				return;
 			}
@@ -55,47 +111,94 @@
 				post( cfg.status ).then( function ( s ) {
 					if ( s && s.success && s.data && s.data.nonce ) {
 						nonce = s.data.nonce;
-						reportClick( true );
+						reportClick( true, over );
 					}
 				} ).catch( function () {} );
 			}
 		} ).catch( function () {} );
 	}
 
-	function isAd( el ) {
-		return el && el.closest && ( el.closest( 'ins.adsbygoogle' ) || el.closest( '.adsbygoogle' )
-			|| el.closest( 'iframe[id^="aswift_"]' ) || el.closest( 'iframe[id^="google_ads"]' ) );
+	function isAdFrame( el ) {
+		if ( ! el || el.tagName !== 'IFRAME' ) { return false; }
+		if ( el.closest && el.closest( '.adsbygoogle' ) ) { return true; }
+		var id  = el.id || '';
+		var src = el.getAttribute( 'src' ) || '';
+		return /^(aswift_|google_ads|ad_iframe)/.test( id )
+			|| /googlesyndication\.com|doubleclick\.net|googleads\./.test( src );
 	}
 
-	// ── 실제 광고 클릭만 엄격 감지 ──
-	// 조건: (1) 광고 위에서 마우스를 "눌렀고"(mousedown) → (2) 1초 내 창이 blur 되며
-	//        (3) 포커스가 광고 iframe 으로 넘어감. 세 조건을 모두 만족해야 클릭으로 집계.
-	// (단순 탭 전환·호버만으로는 절대 집계되지 않음 → 오탐 방지.)
 	function watchClicks() {
-		var pressedAdAt = 0;
-		document.addEventListener( 'mousedown', function ( e ) {
-			pressedAdAt = isAd( e.target ) ? Date.now() : 0;
-		}, true );
-
-		window.addEventListener( 'blur', function () {
-			if ( ! pressedAdAt || Date.now() - pressedAdAt > 1000 ) { pressedAdAt = 0; return; }
+		var counted = null; // 이미 센 광고 iframe — 포커스가 거기 머무는 동안은 다시 세지 않는다.
+		function check() {
 			var ae = document.activeElement;
-			if ( ae && ae.tagName === 'IFRAME' && isAd( ae ) ) {
-				reportClick( false );
+			if ( ! isAdFrame( ae ) ) { counted = null; return; }
+			if ( ae === counted ) { return; }
+			counted = ae;
+			reportClick( false );
+			// 포커스가 광고 안에 남아 있으면 같은 광고를 또 눌러도 알 길이 없다.
+			// 조금 뒤 포커스를 문서로 돌려놓아 다음 클릭도 셀 수 있게 한다(광고 동작에는 영향 없음).
+			setTimeout( function () {
+				release( ae );
+			}, 1500 );
+		}
+		// 포커스를 광고 밖으로 돌려놓는다. 실제로 빠져나온 것을 확인한 뒤에만 «다시 셀 수 있음» 으로 바꾼다 —
+		// 사파리는 iframe.blur() 가 듣지 않을 때가 있어, 확인 없이 풀면 한 번 누른 것을 두 번 센다.
+		function release( ae ) {
+			if ( document.visibilityState !== 'visible' ) {
+				// 광고를 따라 다른 화면에 가 있다 — 돌아왔을 때 다시 시도한다.
+				var back = function () {
+					if ( document.visibilityState !== 'visible' ) { return; }
+					document.removeEventListener( 'visibilitychange', back );
+					setTimeout( function () { release( ae ); }, 300 );
+				};
+				document.addEventListener( 'visibilitychange', back );
+				return;
 			}
-			pressedAdAt = 0;
+			try {
+				if ( document.activeElement === ae ) { ae.blur(); }
+				if ( document.activeElement === ae ) { window.focus(); }
+				if ( document.activeElement === ae && document.body ) {
+					if ( ! document.body.hasAttribute( 'tabindex' ) ) { document.body.setAttribute( 'tabindex', '-1' ); }
+					document.body.focus( { preventScroll: true } );
+				}
+			} catch ( e ) {}
+			if ( document.activeElement !== ae ) { counted = null; }
+		}
+		window.addEventListener( 'blur', function () { setTimeout( check, 0 ); } );
+		window.addEventListener( 'pagehide', check );
+		document.addEventListener( 'visibilitychange', function () {
+			if ( document.visibilityState === 'hidden' ) { check(); }
 		} );
+		// blur 가 오지 않는 경우(다른 iframe — 유튜브 등 — 에 포커스가 있다가 광고로 넘어감 ·
+		// 일부 모바일 브라우저)를 위해 포커스가 어디 있는지 가볍게 들여다본다.
+		setInterval( function () {
+			if ( document.visibilityState === 'visible' ) { check(); }
+		}, 400 );
 	}
 
 	document.addEventListener( 'DOMContentLoaded', function () {
 		if ( ! cfg.ajax || ! cfg.status || ! cfg.click ) { return; }
-		// 이 요청 하나가 세 가지를 한꺼번에 정한다: 차단 여부 · 안내 문구 · 지금 쓸 nonce.
+		// 이 요청 하나가 정한다: 차단 여부 · 안내 문구 · nonce · 허용 횟수 · 시간창.
 		post( cfg.status ).then( function ( res ) {
 			if ( ! res || ! res.success || ! res.data ) { return; }
 			var d = res.data;
 			nonce = d.nonce || '';
-			if ( 'blocked' === d.state ) { showBlocked( d.text ); return; }
+			if ( d.max ) { max = parseInt( d.max, 10 ) || max; }
+			if ( d.win ) { win = parseInt( d.win, 10 ) || win; }
 			if ( 'off' === d.state ) { return; } // 로그인 편집자 등 — 추적하지 않음.
+
+			// 관리자가 «차단 기록 전체 삭제» 를 했으면 이 브라우저에 적어 둔 차단·클릭도 지운다.
+			var epoch = String( d.epoch || 0 );
+			if ( lsGet( K_EPOCH ) !== epoch ) {
+				lsDel( K_BLOCK );
+				lsDel( K_CLICK );
+				lsSet( K_EPOCH, epoch );
+			}
+
+			if ( 'blocked' === d.state ) { setBlocked( d.ttl ); showBlocked( d.text ); return; }
+			if ( 'allow' === d.state ) { lsDel( K_BLOCK ); lsDel( K_CLICK ); return; } // 허용 IP.
+			if ( localBlocked() ) { showBlocked( d.btext ); return; }
+			document.documentElement.classList.remove( 'wsp-adp-blocked' );
 			watchClicks();
 		} ).catch( function () {} );
 	} );

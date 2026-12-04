@@ -28,7 +28,7 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 
 	public function default_settings() {
 		return array(
-			'max_clicks'   => 3,
+			'max_clicks'   => 1,
 			'window_min'   => 30,
 			'unblock_days' => 30,
 			'use_cf'       => 0,
@@ -69,6 +69,8 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 	public function register() {
 		// 프런트: 광고 클릭 감지 스크립트(방문자와 무관한 설정만 실어 보낸다).
 		add_action( 'wp_enqueue_scripts', array( $this, 'assets' ) );
+		// 머리 맨 앞: 이 브라우저가 차단돼 있으면 광고 요청 자체를 멈춘다(애드센스 로더보다 먼저 나가야 한다).
+		add_action( 'wp_head', array( $this, 'head_guard' ), 0 );
 		// AJAX: 지금 이 방문자가 차단 대상인지(캐시를 타지 않는 자리).
 		add_action( 'wp_ajax_wsp_ad_status', array( $this, 'ajax_status' ) );
 		add_action( 'wp_ajax_nopriv_wsp_ad_status', array( $this, 'ajax_status' ) );
@@ -99,6 +101,61 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 		), 'WSP_ADP' );
 	}
 
+	/**
+	 * 차단된 브라우저에서는 광고를 아예 부르지 않는다.
+	 *
+	 * 누구에게나 똑같은 글자라 캐시돼도 된다 — 판단은 방문자 브라우저의 localStorage 가 한다
+	 * (`wsp_adp_b` = 차단 만료 시각. ad-protector.js 가 적는다).
+	 * `adsbygoogle.pauseAdRequests = 1` 은 애드센스가 정식으로 주는 «광고 요청 멈춤» 스위치다.
+	 * 예전에는 광고가 뜬 뒤 CSS 로 숨겨서, 차단된 사람에게도 노출이 잡히고 잠깐 보였다.
+	 */
+	public function head_guard() {
+		if ( is_admin() ) {
+			return;
+		}
+		echo "<script>try{var wspB=+localStorage.getItem('wsp_adp_b');if(wspB&&wspB>Date.now()){(window.adsbygoogle=window.adsbygoogle||[]).pauseAdRequests=1;document.documentElement.className+=' wsp-adp-blocked';}}catch(e){}</script>\n";
+	}
+
+	/** 지금 차단되면 며칠 뒤 풀리는지(초). 0 일(영구)이면 10년. */
+	protected function block_ttl() {
+		$s    = $this->settings();
+		$days = (int) $s['unblock_days'];
+		return ( $days > 0 ? $days : 3650 ) * DAY_IN_SECONDS;
+	}
+
+	/** «차단 기록 전체 삭제» 를 한 횟수 — 브라우저에 적어 둔 차단도 같이 풀리게 하는 표시. */
+	protected function epoch() {
+		return (int) get_option( 'wsp_adp_epoch', 0 );
+	}
+
+	/**
+	 * 하루치 숫자를 하나 올린다 — 감지가 실제로 되는지 밖에서(서버 관리 도구 «광고 감시») 볼 수 있게.
+	 *
+	 *  clicks  : 감지한 광고 클릭(차단 전 방문자)
+	 *  blocks  : 새로 차단한 횟수
+	 *  refused : 이미 차단된 방문자가 또 누른 횟수(광고가 숨기 전 그 페이지에서)
+	 *  over    : 그중 브라우저 집계로 걸린 차단(IP 가 바뀐 같은 사람)
+	 *
+	 * 60일치만 둔다. 자동 로드하지 않는다(클릭이 있을 때만 읽고 쓴다).
+	 * 애드센스가 보고한 클릭 수와 clicks 를 견주면 감지율이 나온다.
+	 */
+	protected function bump( $what ) {
+		$log = get_option( 'wsp_adp_daily', array() );
+		if ( ! is_array( $log ) ) {
+			$log = array();
+		}
+		$day = current_time( 'Y-m-d' );
+		if ( ! isset( $log[ $day ] ) ) {
+			$log[ $day ] = array();
+			if ( count( $log ) > 60 ) {
+				ksort( $log );
+				$log = array_slice( $log, -60, null, true );
+			}
+		}
+		$log[ $day ][ $what ] = ( isset( $log[ $day ][ $what ] ) ? (int) $log[ $day ][ $what ] : 0 ) + 1;
+		update_option( 'wsp_adp_daily', $log, false );
+	}
+
 	/** 로그인한 편집자(관리자·에디터 등)는 추적/차단에서 제외 — 본인이 차단되는 사고 방지. */
 	protected function is_exempt_user() {
 		return is_user_logged_in() && current_user_can( 'edit_posts' );
@@ -127,9 +184,18 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 		$s  = $this->settings();
 		$ip = $this->client_ip();
 		$blocked = ( '' !== $ip && $this->is_blocked( $ip ) );
+		$allowed = ( '' !== $ip && in_array( $ip, (array) $s['allow_ips'], true ) );
 		wp_send_json_success( array(
-			'state' => $blocked ? 'blocked' : 'watch',
+			// allow = 허용 IP(브라우저에 남은 차단 표시도 지운다).
+			'state' => $blocked ? 'blocked' : ( $allowed ? 'allow' : 'watch' ),
 			'text'  => $blocked ? $s['modal_text'] : '',
+			// 브라우저 쪽에서만 차단된 경우(IP 가 바뀐 같은 사람)에 띄울 문구.
+			'btext' => $s['modal_text'],
+			// 서버가 차단 중이라고 답하는 동안은 하루씩 이어 붙인다(풀리면 하루 안에 따라 풀린다).
+			'ttl'   => DAY_IN_SECONDS,
+			'max'   => max( 1, (int) $s['max_clicks'] ),
+			'win'   => max( 1, (int) $s['window_min'] ) * MINUTE_IN_SECONDS,
+			'epoch' => $this->epoch(),
 			// 비로그인 방문자에게 워드프레스 nonce 는 뜻이 약하지만, 남의 사이트에서 쏘는
 			// 요청을 걸러 주기는 한다. 캐시된 HTML 이 아니라 이 답으로 주므로 늘 유효하다.
 			'nonce' => wp_create_nonce( 'wsp_ad' ),
@@ -196,8 +262,10 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 			wp_send_json_success( array( 'blocked' => 0 ) );
 		}
 		if ( $this->is_blocked( $ip ) ) {
-			wp_send_json_success( array( 'blocked' => 1, 'text' => $s['modal_text'] ) );
+			$this->bump( 'refused' );
+			wp_send_json_success( array( 'blocked' => 1, 'text' => $s['modal_text'], 'ttl' => DAY_IN_SECONDS ) );
 		}
+		$this->bump( 'clicks' );
 
 		$hash   = WSP_Stats_Bridge::ip_hash( $ip );
 		$key    = 'wsp_adc_' . $hash;
@@ -206,9 +274,16 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 		$count++;
 		set_transient( $key, $count, $window );
 
-		if ( $count > max( 1, (int) $s['max_clicks'] ) ) {
+		// over = 이 브라우저가 스스로 센 횟수가 허용치를 넘었다(통신사 IP 가 바뀌어 서버 집계가 끊긴 같은 사람).
+		// 방문자가 지어내 보내도 막히는 것은 자기 자신뿐이라 그대로 믿는다.
+		$over = ! empty( $_POST['over'] ) && '1' === (string) wp_unslash( $_POST['over'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing
+		if ( $over || $count > max( 1, (int) $s['max_clicks'] ) ) {
+			$this->bump( 'blocks' );
+			if ( $count <= max( 1, (int) $s['max_clicks'] ) ) {
+				$this->bump( 'over' );
+			}
 			$this->block_ip( $ip, $hash, $count );
-			wp_send_json_success( array( 'blocked' => 1, 'text' => $s['modal_text'] ) );
+			wp_send_json_success( array( 'blocked' => 1, 'text' => $s['modal_text'], 'ttl' => $this->block_ttl() ) );
 		}
 		wp_send_json_success( array( 'blocked' => 0 ) );
 	}
@@ -278,6 +353,8 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared
 				$wpdb->query( "TRUNCATE TABLE {$table}" );
 			}
+			// 방문자 브라우저에 적혀 있는 차단 표시도 다음 방문 때 지워지게 한다.
+			update_option( 'wsp_adp_epoch', $this->epoch() + 1, false );
 		}
 
 		$parse_ips = function ( $raw ) {
@@ -303,7 +380,7 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 		};
 
 		return array(
-			'max_clicks'      => max( 1, min( 100, (int) ( $input['max_clicks'] ?? 3 ) ) ),
+			'max_clicks'      => max( 1, min( 100, (int) ( $input['max_clicks'] ?? 1 ) ) ),
 			'window_min'      => max( 1, min( 1440, (int) ( $input['window_min'] ?? 30 ) ) ),
 			'unblock_days'    => max( 0, min( 3650, (int) ( $input['unblock_days'] ?? 30 ) ) ),
 			'use_cf'          => empty( $input['use_cf'] ) ? 0 : 1,
@@ -354,7 +431,7 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 
 		<div class="wsp-row">
 			<div class="wsp-row-label"><strong>최대 허용 클릭 수 / 감지 시간</strong>
-				<span class="wsp-row-help">한 IP가 시간창 내 광고를 이 횟수 초과 클릭하면 차단.</span></div>
+				<span class="wsp-row-help">한 방문자(IP 또는 같은 브라우저)가 이 시간 안에 광고를 이 횟수보다 많이 누르면 차단. 1 이면 두 번째 클릭에서 차단됩니다.</span></div>
 			<div class="wsp-row-control">
 				<input type="number" name="max_clicks" min="1" max="100" value="<?php echo esc_attr( $s['max_clicks'] ); ?>"> 회 /
 				<input type="number" name="window_min" min="1" max="1440" value="<?php echo esc_attr( $s['window_min'] ); ?>"> 분
@@ -423,7 +500,7 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 				<?php endif; ?>
 			</div>
 		</div>
-		<div class="wsp-note">로그인한 관리자·에디터는 <strong>추적/차단에서 제외</strong>됩니다(본인 차단 방지). 실제 클릭(광고를 눌러 광고 iframe으로 포커스 이동)만 집계하도록 엄격히 동작합니다. 그래도 애드 프로텍터는 광고 차단의 무결성을 보장하지 않습니다.</div>
+		<div class="wsp-note">로그인한 관리자·에디터는 <strong>추적/차단에서 제외</strong>됩니다(본인 차단 방지). 광고를 눌러 포커스가 광고로 넘어간 것을 클릭으로 셉니다(PC·모바일). 차단된 방문자에게는 다음 페이지부터 광고를 아예 부르지 않습니다. 그래도 애드 프로텍터는 광고 차단의 무결성을 보장하지 않습니다.</div>
 		<?php
 	}
 }
