@@ -1,7 +1,10 @@
 <?php
 /**
  * 모듈: 애드 프로텍터. (가장 복잡 — 통계 브릿지 사용)
- *  - 광고(ins.adsbygoogle) 과다 클릭 IP 차단(시간창 기준).
+ *  - 두 단계(0.5.8 · 사장님 결정 2026-12-04):
+ *      숨김 — N회 클릭되면 그 브라우저에서 광고를 hide_hours 동안 숨긴다(차단 기록에 안 남김).
+ *      차단 — 숨긴 뒤 window_min 안에 같은 IP 에서 또 클릭이 오면 unblock_days 동안 IP 차단(기록).
+ *    예전(0.5.7 까지)은 «N회까지 허용, 넘으면 차단» 이라 1 로 두면 두 번째 클릭까지 이뤄졌다.
  *  - 허용/차단 IP·차단 국가. 차단 시 광고 숨김/모달. CloudFlare 연동(옵션).
  *  - IP 해시·국가는 통계(class-geo)에서 읽어 재사용, 없으면 자체 폴백.
  *  - 차단 기록은 전용 테이블 {prefix}wsp_ad_blocks (설정 옵션과 따로라 저장 충돌 없음).
@@ -31,8 +34,9 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 
 	public function default_settings() {
 		return array(
-			'max_clicks'   => 1,
-			'window_min'   => 30,
+			'max_clicks'   => 1,   // 이만큼 클릭되면 숨긴다.
+			'hide_hours'   => 24,  // 숨기는 시간(브라우저 기준이라 길어도 남이 피해 보지 않는다).
+			'window_min'   => 30,  // 숨긴 뒤 이 시간 안에 같은 IP 에서 또 오면 차단(IP 는 여러 사람이 돌려 써서 짧게 둔다).
 			'unblock_days' => 30,
 			'use_cf'       => 0,
 			'cf_token'     => '',
@@ -146,6 +150,12 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 		return ( $days > 0 ? $days : 3650 ) * DAY_IN_SECONDS;
 	}
 
+	/** N회 클릭된 브라우저에서 광고를 숨기는 시간(초). */
+	protected function hide_ttl() {
+		$s = $this->settings();
+		return max( 1, (int) $s['hide_hours'] ) * HOUR_IN_SECONDS;
+	}
+
 	/** «차단 기록 전체 삭제» 를 한 횟수 — 브라우저에 적어 둔 차단도 같이 풀리게 하는 표시. */
 	protected function epoch() {
 		return (int) get_option( 'wsp_adp_epoch', 0 );
@@ -155,9 +165,10 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 	 * 하루치 숫자를 하나 올린다 — 감지가 실제로 되는지 밖에서(서버 관리 도구 «광고 감시») 볼 수 있게.
 	 *
 	 *  clicks  : 감지한 광고 클릭(차단 전 방문자)
-	 *  blocks  : 새로 차단한 횟수
+	 *  hides   : 광고를 숨긴 횟수(N회에 닿음 — 차단이 아니다)
+ *  blocks  : 새로 차단한 횟수(숨긴 뒤 같은 IP 에서 또 클릭)
 	 *  refused : 이미 차단된 방문자가 또 누른 횟수(광고가 숨기 전 그 페이지에서)
-	 *  over    : 그중 브라우저 집계로 걸린 차단(IP 가 바뀐 같은 사람)
+	 *  over    : (0.5.7 까지) 브라우저 집계로 걸린 차단 — 이제 쓰지 않는다
 	 *
 	 * 60일치만 둔다. 자동 로드하지 않는다(클릭이 있을 때만 읽고 쓴다).
 	 * 애드센스가 보고한 클릭 수와 clicks 를 견주면 감지율이 나온다.
@@ -219,7 +230,8 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 			// 서버가 차단 중이라고 답하는 동안은 하루씩 이어 붙인다(풀리면 하루 안에 따라 풀린다).
 			'ttl'   => DAY_IN_SECONDS,
 			'max'   => max( 1, (int) $s['max_clicks'] ),
-			'win'   => max( 1, (int) $s['window_min'] ) * MINUTE_IN_SECONDS,
+			// 숨기는 시간(초) — 브라우저가 스스로 세어 max 에 닿으면 이만큼 숨긴다.
+			'hide'  => $this->hide_ttl(),
 			'epoch' => $this->epoch(),
 			// 비로그인 방문자에게 워드프레스 nonce 는 뜻이 약하지만, 남의 사이트에서 쏘는
 			// 요청을 걸러 주기는 한다. 캐시된 HTML 이 아니라 이 답으로 주므로 늘 유효하다.
@@ -266,7 +278,7 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 		return (bool) $row;
 	}
 
-	/** 광고 클릭 AJAX — 시간창 카운트 → 초과 시 차단 기록. */
+	/** 광고 클릭 AJAX — 세고, max 에 닿으면 «숨김», 숨긴 뒤 또 오면 «차단». */
 	public function ajax_click() {
 		nocache_headers();
 		$s = $this->settings();
@@ -290,25 +302,35 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 			$this->bump( 'refused' );
 			wp_send_json_success( array( 'blocked' => 1, 'text' => $s['modal_text'], 'ttl' => DAY_IN_SECONDS ) );
 		}
-		$this->bump( 'clicks' );
-
 		$hash   = WSP_Stats_Bridge::ip_hash( $ip );
 		$key    = 'wsp_adc_' . $hash;
 		$window = max( 1, (int) $s['window_min'] ) * MINUTE_IN_SECONDS;
-		$count  = (int) get_transient( $key );
-		$count++;
-		set_transient( $key, $count, $window );
+		$max    = max( 1, (int) $s['max_clicks'] );
+		$now    = time();
+		// 기록 = array( n: 횟수, t: 마지막 클릭 시각 ). 0.5.7 까지는 횟수(숫자)만 두었다.
+		$rec   = get_transient( $key );
+		$count = is_array( $rec ) ? (int) ( $rec['n'] ?? 0 ) : (int) $rec;
+		$last  = is_array( $rec ) ? (int) ( $rec['t'] ?? 0 ) : 0;
 
-		// over = 이 브라우저가 스스로 센 횟수가 허용치를 넘었다(통신사 IP 가 바뀌어 서버 집계가 끊긴 같은 사람).
-		// 방문자가 지어내 보내도 막히는 것은 자기 자신뿐이라 그대로 믿는다.
-		$over = ! empty( $_POST['over'] ) && '1' === (string) wp_unslash( $_POST['over'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing
-		if ( $over || $count > max( 1, (int) $s['max_clicks'] ) ) {
+		// 연타는 봐준다 — 앞 클릭 뒤 3초 안에 온 것은 같은 클릭으로 본다(세지도 차단하지도 않는다).
+		if ( $last && $now - $last <= 3 ) {
+			wp_send_json_success( array( 'blocked' => 0, 'hide' => $count >= $max ? 1 : 0, 'ttl' => $this->hide_ttl() ) );
+		}
+
+		$this->bump( 'clicks' );
+		$count++;
+		set_transient( $key, array( 'n' => $count, 't' => $now ), $window );
+
+		// 숨긴 뒤(이미 max 에 닿았는데) 같은 IP 에서 또 왔다 — 브라우저를 바꾸거나 기록을 지우고 다시 누른 것 → 차단.
+		if ( $count > $max ) {
 			$this->bump( 'blocks' );
-			if ( $count <= max( 1, (int) $s['max_clicks'] ) ) {
-				$this->bump( 'over' );
-			}
-			$this->block_ip( $ip, $hash, $count, $count <= max( 1, (int) $s['max_clicks'] ) ? 'browser' : 'ip' );
+			$this->block_ip( $ip, $hash, $count, 'ip' );
 			wp_send_json_success( array( 'blocked' => 1, 'text' => $s['modal_text'], 'ttl' => $this->block_ttl() ) );
+		}
+		// max 에 닿았다 — 광고를 숨기라고 알린다(차단 기록은 남기지 않는다).
+		if ( $count === $max ) {
+			$this->bump( 'hides' );
+			wp_send_json_success( array( 'blocked' => 0, 'hide' => 1, 'ttl' => $this->hide_ttl() ) );
 		}
 		wp_send_json_success( array( 'blocked' => 0 ) );
 	}
@@ -579,6 +601,7 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 
 		return array(
 			'max_clicks'      => max( 1, min( 100, (int) ( $input['max_clicks'] ?? 1 ) ) ),
+			'hide_hours'      => max( 1, min( 720, (int) ( $input['hide_hours'] ?? 24 ) ) ),
 			'window_min'      => max( 1, min( 1440, (int) ( $input['window_min'] ?? 30 ) ) ),
 			'unblock_days'    => max( 0, min( 3650, (int) ( $input['unblock_days'] ?? 30 ) ) ),
 			'use_cf'          => empty( $input['use_cf'] ) ? 0 : 1,
@@ -680,16 +703,19 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 				<div class="wsp-adp-card">
 					<h3>차단 기준</h3>
 					<div class="wsp-adp-f">
-						<label>허용 클릭</label>
+						<label>광고 숨김</label>
 						<div>
-							<input type="number" name="window_min" min="1" max="1440" value="<?php echo esc_attr( $s['window_min'] ); ?>"> 분 안에
-							<input type="number" name="max_clicks" min="1" max="100" value="<?php echo esc_attr( $s['max_clicks'] ); ?>"> 회까지
-							<em>넘으면 차단 · 1 이면 두 번째 클릭에서</em>
+							<input type="number" name="max_clicks" min="1" max="100" value="<?php echo esc_attr( $s['max_clicks'] ); ?>"> 회 클릭되면
+							<input type="number" name="hide_hours" min="1" max="720" value="<?php echo esc_attr( $s['hide_hours'] ); ?>"> 시간 동안 광고 숨김
 						</div>
 					</div>
 					<div class="wsp-adp-f">
-						<label>자동 해제</label>
-						<div><input type="number" name="unblock_days" min="0" max="3650" value="<?php echo esc_attr( $s['unblock_days'] ); ?>"> 일 뒤 <em>0 이면 영구 차단</em></div>
+						<label>차단</label>
+						<div>
+							숨긴 뒤 <input type="number" name="window_min" min="1" max="1440" value="<?php echo esc_attr( $s['window_min'] ); ?>"> 분 안에 또 클릭하면
+							<input type="number" name="unblock_days" min="0" max="3650" value="<?php echo esc_attr( $s['unblock_days'] ); ?>"> 일 차단
+							<em>0 입력 시 영구 차단</em>
+						</div>
 					</div>
 					<div class="wsp-adp-f">
 						<label>안내창</label>
@@ -800,7 +826,7 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 				</table>
 				</div>
 			<?php endif; ?>
-			<p class="wsp-adp-foot">로그인한 관리자·에디터는 세지 않습니다. 광고를 눌러 포커스가 광고로 넘어간 것을 클릭으로 세며(PC·모바일), 차단되면 그 자리에서 광고를 숨기고 다음 페이지부터 광고를 부르지 않습니다(안내창은 켠 경우에만). 지역·통신사는 IP 로 짐작한 값이라 틀릴 수 있습니다.</p>
+			<p class="wsp-adp-foot">로그인한 관리자·에디터는 세지 않습니다. 광고를 눌러 포커스가 광고로 넘어간 것을 클릭으로 세며(PC·모바일), 숨기거나 차단하면 그 자리에서 광고를 빼고 다음 페이지부터 광고를 부르지 않습니다. 숨김은 차단 기록에 남지 않습니다. 지역·통신사는 IP 로 짐작한 값이라 틀릴 수 있습니다.</p>
 		</div>
 		<?php
 	}

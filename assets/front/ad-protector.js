@@ -13,21 +13,25 @@
  *      ③ 페이지가 가려질 때(pagehide·visibilitychange) activeElement 가 광고 iframe
  *         (blur 가 안 오는 모바일 브라우저 — 광고를 눌러 다른 화면으로 넘어가는 순간)
  *
- * 🔴 차단은 두 겹이다.
- *      서버: IP 로 센다(관리자 화면 차단 로그).
- *      브라우저: localStorage 로 센다 — 통신사 IP 는 수시로 바뀌어 IP 만으로는 같은 사람을 놓친다.
- *    차단되면 localStorage 에 만료 시각을 적어 두고, 다음 페이지부터는 머리의 작은 스크립트가
- *    광고 요청 자체를 멈춘다(pauseAdRequests) — 광고가 떴다가 숨는 것이 아니라 아예 안 불린다.
+ * 🔴 두 단계다(0.5.8 · 사장님 결정 2026-12-04).
+ *      숨김 — 이 브라우저에서 max 회 클릭되면 그 자리에서 광고를 빼고 hide 초(기본 24시간) 동안 숨긴다.
+ *             브라우저(localStorage)가 스스로 세어 바로 숨긴다 — 서버 답을 기다리지 않는다. 차단 기록에 안 남는다.
+ *      차단 — 숨긴 뒤 같은 IP 에서 또 클릭이 오면(브라우저를 바꾸거나 기록을 지우고 다시 누름) 서버가 IP 를 차단한다.
+ *    숨기거나 차단되면 localStorage 에 만료 시각을 적어 두고, 다음 페이지부터는 머리의 작은 스크립트가
+ *    광고 요청 자체를 멈춘다(pauseAdRequests · 전면광고도 안 불린다 — 2026-12-04 bankserch 실측 광고 요청 0).
+ *    🔴 숨긴 그 페이지에 이미 준비돼 있던 전면광고는 한 번 뜰 수 있다(구글이 강제로 표시 — CSS 로 안 숨는다).
+ *       걷어내면(`ins[data-vignette-loaded]` remove) 글 링크가 한 번 먹통이 된다(실측) — 그래서 건드리지 않는다.
+ *       숨긴 뒤에는 이 페이지에서 더 보고하지 않으므로(stopped) 그 전면광고를 눌러도 차단으로 넘어가지 않는다.
  */
 ( function () {
 	'use strict';
 
 	var cfg    = window.WSP_ADP || {};
 	var nonce  = '';
-	var max    = 1;        // 시간창 안에 허용하는 클릭 수(상태 응답이 덮어쓴다).
-	var win    = 1800;     // 시간창(초).
+	var max    = 1;        // 이만큼 클릭되면 숨긴다(상태 응답이 덮어쓴다).
+	var hide   = 86400;    // 숨기는 시간(초).
 	var modal  = false;    // 차단 때 안내창을 띄울지(상태 응답이 정한다 · 기본 끔 — 광고만 조용히 숨긴다).
-	var K_BLOCK = 'wsp_adp_b'; // 차단 만료 시각(ms).
+	var K_BLOCK = 'wsp_adp_b'; // 숨김·차단 만료 시각(ms).
 	var K_EPOCH = 'wsp_adp_e'; // 차단 기록 «전체 삭제» 횟수 — 서버 값과 다르면 내 차단도 푼다.
 	var K_CLICK = 'wsp_adp_c'; // 최근 클릭 시각 목록(JSON).
 
@@ -78,8 +82,13 @@
 		lsSet( K_BLOCK, String( Date.now() + ttl * 1000 ) );
 	}
 
-	function showBlocked( text ) {
+	function hideAds() {
 		document.documentElement.classList.add( 'wsp-adp-blocked' ); // 광고 숨김.
+	}
+
+	/** 차단(서버가 IP 를 막음) — 광고를 숨기고, 켜 둔 경우에만 안내창. 숨김(hideAds)에는 안내창이 없다. */
+	function showBlocked( text ) {
+		hideAds();
 		if ( ! modal ) { return; } // 안내창 끔 — 광고만 빠지고 방문자는 모른다.
 		// 안내창은 한 번 방문에 한 번만(페이지마다 띄우지 않는다).
 		try {
@@ -96,29 +105,36 @@
 		document.body.appendChild( m );
 	}
 
-	/** 이 브라우저의 시간창 안 클릭 수에 방금 것을 더하고, 허용 횟수를 넘었는지 돌려준다. */
+	/** 이 브라우저의 클릭 수(숨기는 시간 안)에 방금 것을 더하고, 숨길 횟수에 닿았는지 돌려준다. */
 	function countLocal() {
 		var now = Date.now();
 		var list = [];
 		try { list = JSON.parse( lsGet( K_CLICK ) || '[]' ) || []; } catch ( e ) { list = []; }
 		if ( ! Array.isArray( list ) ) { list = []; }
-		list = list.filter( function ( t ) { return typeof t === 'number' && now - t < win * 1000; } );
+		list = list.filter( function ( t ) { return typeof t === 'number' && now - t < hide * 1000; } );
 		list.push( now );
 		lsSet( K_CLICK, JSON.stringify( list.slice( -50 ) ) );
-		return list.length > max;
+		return list.length >= max;
 	}
 
-	var stopped    = false; // 차단됐거나 보고 상한을 넘었다 — 이 페이지에서는 더 보지도 보내지도 않는다.
+	var stopped    = false; // 숨겼거나 차단됐거나 보고 상한을 넘었다 — 이 페이지에서는 더 보지도 보내지도 않는다.
 	var lastReport = 0;
-	function reportClick( retried, over ) {
+	function reportClick() {
 		if ( stopped ) { return; }
-		if ( ! retried ) {
-			var now = Date.now();
-			if ( now - lastReport < 1000 ) { return; } // 같은 클릭이 두 길로 잡히는 것 방지.
-			lastReport = now;
-			over = countLocal();
+		var now = Date.now();
+		if ( now - lastReport < 1000 ) { return; } // 같은 클릭이 두 길로 잡히는 것 · 연타 방지.
+		lastReport = now;
+		// 숨길 횟수에 닿았으면 서버 답을 기다리지 않고 바로 숨긴다(페이지를 떠나는 중이어도 표시는 남는다).
+		if ( countLocal() ) {
+			stopped = true;
+			setBlocked( hide );
+			hideAds();
 		}
-		post( cfg.click, { nonce: nonce, over: over ? '1' : '0', ref: firstRef() } ).then( function ( res ) {
+		send( false );
+	}
+
+	function send( retried ) {
+		post( cfg.click, { nonce: nonce, ref: firstRef() } ).then( function ( res ) {
 			if ( ! res ) { return; }
 			if ( res.success && res.data && res.data.blocked ) {
 				stopped = true; // 차단된 뒤에는 이 페이지에서 더 보고하지 않는다.
@@ -126,12 +142,19 @@
 				showBlocked( res.data.text );
 				return;
 			}
+			// 서버(IP) 쪽 집계로 숨길 횟수에 닿았다 — 이 브라우저가 아직 안 숨겼으면 숨긴다.
+			if ( res.success && res.data && res.data.hide ) {
+				stopped = true;
+				if ( ! localBlocked() ) { setBlocked( res.data.ttl || hide ); }
+				hideAds();
+				return;
+			}
 			// nonce 가 만료된 경우 — 새로 받아 딱 한 번 다시 보낸다(집계가 조용히 사라지지 않게).
 			if ( ! retried && ! res.success && res.data && res.data.renew ) {
 				post( cfg.status ).then( function ( s ) {
 					if ( s && s.success && s.data && s.data.nonce ) {
 						nonce = s.data.nonce;
-						reportClick( true, over );
+						send( true );
 					}
 				} ).catch( function () {} );
 			}
@@ -238,7 +261,7 @@
 			vig.pending = false;
 			reports++;
 			if ( reports > MAX_REPORTS ) { stop(); return; }
-			reportClick( false );
+			reportClick();
 		}
 
 		function check() {
@@ -259,7 +282,7 @@
 			counted = ae;
 			reports++;
 			if ( reports > MAX_REPORTS ) { stop(); return; }
-			reportClick( false );
+			reportClick();
 			// 포커스가 광고 안에 남아 있으면 같은 광고를 또 눌러도 알 길이 없다.
 			// 조금 뒤 포커스를 문서로 한 번 돌려놓아 다음 클릭도 셀 수 있게 한다(광고 동작에는 영향 없음).
 			setTimeout( function () { release( ae ); }, 1500 );
@@ -304,13 +327,13 @@
 
 	document.addEventListener( 'DOMContentLoaded', function () {
 		if ( ! cfg.ajax || ! cfg.status || ! cfg.click ) { return; }
-		// 이 요청 하나가 정한다: 차단 여부 · 안내 문구 · nonce · 허용 횟수 · 시간창.
+		// 이 요청 하나가 정한다: 차단 여부 · 안내 문구 · nonce · 숨길 횟수 · 숨기는 시간.
 		post( cfg.status ).then( function ( res ) {
 			if ( ! res || ! res.success || ! res.data ) { return; }
 			var d = res.data;
 			nonce = d.nonce || '';
 			if ( d.max ) { max = parseInt( d.max, 10 ) || max; }
-			if ( d.win ) { win = parseInt( d.win, 10 ) || win; }
+			if ( d.hide ) { hide = parseInt( d.hide, 10 ) || hide; }
 			modal = !! ( d.modal && parseInt( d.modal, 10 ) );
 			if ( 'off' === d.state ) { return; } // 로그인 편집자 등 — 추적하지 않음.
 
@@ -324,7 +347,7 @@
 
 			if ( 'blocked' === d.state ) { setBlocked( d.ttl ); showBlocked( d.text ); return; }
 			if ( 'allow' === d.state ) { lsDel( K_BLOCK ); lsDel( K_CLICK ); return; } // 허용 IP.
-			if ( localBlocked() ) { showBlocked( d.btext ); return; }
+			if ( localBlocked() ) { hideAds(); return; } // 숨김 중(또는 IP 가 바뀐 차단) — 안내창 없이 광고만 뺀다.
 			document.documentElement.classList.remove( 'wsp-adp-blocked' );
 			watchClicks();
 		} ).catch( function () {} );
