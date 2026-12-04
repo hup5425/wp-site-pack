@@ -26,6 +26,7 @@
 	var nonce  = '';
 	var max    = 1;        // 시간창 안에 허용하는 클릭 수(상태 응답이 덮어쓴다).
 	var win    = 1800;     // 시간창(초).
+	var modal  = false;    // 차단 때 안내창을 띄울지(상태 응답이 정한다 · 기본 끔 — 광고만 조용히 숨긴다).
 	var K_BLOCK = 'wsp_adp_b'; // 차단 만료 시각(ms).
 	var K_EPOCH = 'wsp_adp_e'; // 차단 기록 «전체 삭제» 횟수 — 서버 값과 다르면 내 차단도 푼다.
 	var K_CLICK = 'wsp_adp_c'; // 최근 클릭 시각 목록(JSON).
@@ -79,6 +80,7 @@
 
 	function showBlocked( text ) {
 		document.documentElement.classList.add( 'wsp-adp-blocked' ); // 광고 숨김.
+		if ( ! modal ) { return; } // 안내창 끔 — 광고만 빠지고 방문자는 모른다.
 		// 안내창은 한 번 방문에 한 번만(페이지마다 띄우지 않는다).
 		try {
 			if ( window.sessionStorage.getItem( 'wsp_adp_m' ) ) { return; }
@@ -232,6 +234,7 @@
 			nonce = d.nonce || '';
 			if ( d.max ) { max = parseInt( d.max, 10 ) || max; }
 			if ( d.win ) { win = parseInt( d.win, 10 ) || win; }
+			modal = !! ( d.modal && parseInt( d.modal, 10 ) );
 			if ( 'off' === d.state ) { return; } // 로그인 편집자 등 — 추적하지 않음.
 
 			// 관리자가 «차단 기록 전체 삭제» 를 했으면 이 브라우저에 적어 둔 차단·클릭도 지운다.

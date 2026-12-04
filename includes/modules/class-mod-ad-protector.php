@@ -41,6 +41,9 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 			'allow_ips'    => array(),
 			'block_ips'    => array(),
 			'block_countries' => array(),
+			// 차단 때 안내창 — 기본은 끔(사장님 결정 2026-12-04). 일부러 누르는 사람에게 «걸렸다» 고 알려 주면
+			// 브라우저를 바꿔 다시 온다. 끄면 광고만 조용히 빠진다.
+			'show_modal'   => 0,
 			'modal_text'   => '비정상적인 광고 클릭이 감지되어 이 페이지의 광고 표시가 제한되었습니다.',
 		);
 	}
@@ -209,6 +212,8 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 			// allow = 허용 IP(브라우저에 남은 차단 표시도 지운다).
 			'state' => $blocked ? 'blocked' : ( $allowed ? 'allow' : 'watch' ),
 			'text'  => $blocked ? $s['modal_text'] : '',
+			// 안내창을 띄울지(끄면 광고만 조용히 숨긴다).
+			'modal' => empty( $s['show_modal'] ) ? 0 : 1,
 			// 브라우저 쪽에서만 차단된 경우(IP 가 바뀐 같은 사람)에 띄울 문구.
 			'btext' => $s['modal_text'],
 			// 서버가 차단 중이라고 답하는 동안은 하루씩 이어 붙인다(풀리면 하루 안에 따라 풀린다).
@@ -580,6 +585,7 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 			'cf_token'        => isset( $input['cf_token'] ) ? sanitize_text_field( (string) $input['cf_token'] ) : '',
 			'cf_zone'         => isset( $input['cf_zone'] ) ? sanitize_text_field( (string) $input['cf_zone'] ) : '',
 			'proxy_cdn'       => empty( $input['proxy_cdn'] ) ? 0 : 1,
+			'show_modal'      => empty( $input['show_modal'] ) ? 0 : 1,
 			'allow_ips'       => $parse_ips( $input['allow_ips'] ?? '' ),
 			'block_ips'       => $parse_ips( $input['block_ips'] ?? '' ),
 			'block_countries' => $parse_cc( $input['block_countries'] ?? '' ),
@@ -686,6 +692,10 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 						<div><input type="number" name="unblock_days" min="0" max="3650" value="<?php echo esc_attr( $s['unblock_days'] ); ?>"> 일 뒤 <em>0 이면 영구 차단</em></div>
 					</div>
 					<div class="wsp-adp-f">
+						<label>안내창</label>
+						<div><label><input type="checkbox" name="show_modal" value="1" <?php checked( $s['show_modal'], 1 ); ?>> 차단될 때 안내창 띄우기</label> <em>끄면 광고만 조용히 빠집니다(권장)</em></div>
+					</div>
+					<div class="wsp-adp-f">
 						<label>안내 문구</label>
 						<div><input type="text" class="wsp-wide" name="modal_text" value="<?php echo esc_attr( $s['modal_text'] ); ?>"></div>
 					</div>
@@ -790,7 +800,7 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 				</table>
 				</div>
 			<?php endif; ?>
-			<p class="wsp-adp-foot">로그인한 관리자·에디터는 세지 않습니다. 광고를 눌러 포커스가 광고로 넘어간 것을 클릭으로 세며(PC·모바일), 차단된 방문자에게는 다음 페이지부터 광고를 부르지 않습니다. 지역·통신사는 IP 로 짐작한 값이라 틀릴 수 있습니다.</p>
+			<p class="wsp-adp-foot">로그인한 관리자·에디터는 세지 않습니다. 광고를 눌러 포커스가 광고로 넘어간 것을 클릭으로 세며(PC·모바일), 차단되면 그 자리에서 광고를 숨기고 다음 페이지부터 광고를 부르지 않습니다(안내창은 켠 경우에만). 지역·통신사는 IP 로 짐작한 값이라 틀릴 수 있습니다.</p>
 		</div>
 		<?php
 	}
