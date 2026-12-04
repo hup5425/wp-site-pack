@@ -54,7 +54,8 @@ assets/admin.css, admin.js, front/*
 cd ~/클로드작업
 zip -rq wp-site-pack/wp-site-pack-vX.Y.Z.zip wp-site-pack \
   -x "wp-site-pack/.git/*" "wp-site-pack/.claude/*" "wp-site-pack/.DS_Store" \
-     "wp-site-pack/*.zip" "wp-site-pack/CLAUDE.md" "wp-site-pack/기획서.md" "wp-site-pack/인계서.md"
+     "wp-site-pack/*.zip" "wp-site-pack/CLAUDE.md" "wp-site-pack/기획서.md" "wp-site-pack/인계서.md" \
+     "wp-site-pack/tools/*" "wp-site-pack/.gitignore" "*.DS_Store"
 cd wp-site-pack && git add -A && git commit -m "vX.Y.Z: ..." && git push
 gh release create vX.Y.Z wp-site-pack-vX.Y.Z.zip -t vX.Y.Z -n "변경 내용"
 ```
@@ -64,7 +65,8 @@ gh release create vX.Y.Z wp-site-pack-vX.Y.Z.zip -t vX.Y.Z -n "변경 내용"
 cd ~/클로드작업
 zip -r wp-site-pack/wp-site-pack-vX.Y.Z.zip wp-site-pack \
   -x "wp-site-pack/.git/*" "wp-site-pack/.claude/*" "wp-site-pack/.DS_Store" \
-     "wp-site-pack/*.zip" "wp-site-pack/CLAUDE.md" "wp-site-pack/기획서.md" "wp-site-pack/인계서.md"
+     "wp-site-pack/*.zip" "wp-site-pack/CLAUDE.md" "wp-site-pack/기획서.md" "wp-site-pack/인계서.md" \
+     "wp-site-pack/tools/*" "wp-site-pack/.gitignore" "*.DS_Store"
 cd wp-site-pack && git add -A && git commit -m "vX.Y.Z: ..." && git push
 gh release create vX.Y.Z wp-site-pack-vX.Y.Z.zip -t vX.Y.Z -n "변경 내용"
 # 릴리스 끝나면 구버전 zip 자동 정리(최신 1개만):
