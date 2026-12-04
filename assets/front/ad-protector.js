@@ -91,8 +91,10 @@
 		return list.length > max;
 	}
 
+	var stopped    = false; // 차단됐거나 보고 상한을 넘었다 — 이 페이지에서는 더 보지도 보내지도 않는다.
 	var lastReport = 0;
 	function reportClick( retried, over ) {
+		if ( stopped ) { return; }
 		if ( ! retried ) {
 			var now = Date.now();
 			if ( now - lastReport < 1000 ) { return; } // 같은 클릭이 두 길로 잡히는 것 방지.
@@ -102,6 +104,7 @@
 		post( cfg.click, { nonce: nonce, over: over ? '1' : '0' } ).then( function ( res ) {
 			if ( ! res ) { return; }
 			if ( res.success && res.data && res.data.blocked ) {
+				stopped = true; // 차단된 뒤에는 이 페이지에서 더 보고하지 않는다.
 				setBlocked( res.data.ttl );
 				showBlocked( res.data.text );
 				return;
@@ -127,23 +130,46 @@
 			|| /googlesyndication\.com|doubleclick\.net|googleads\./.test( src );
 	}
 
+	// 한 페이지에서 보내는 클릭 보고의 상한. 무엇이 잘못되더라도 서버를 두드리는 고리가 되지 않게 한다.
+	var MAX_REPORTS = 3;
+
 	function watchClicks() {
-		var counted = null; // 이미 센 광고 iframe — 포커스가 거기 머무는 동안은 다시 세지 않는다.
+		var counted  = null;  // 방금 센 광고 iframe — 포커스가 거기 머무는 동안은 다시 세지 않는다.
+		var released = null;  // 우리가 포커스를 빼낸 iframe 과 그 시각.
+		var sticky   = [];    // 포커스를 빼내도 곧바로 되가져가는 iframe — 이 페이지에서는 더 세지 않는다.
+		var reports  = 0;
+		var timer    = 0;
+
+		function stop() {
+			stopped = true;
+			if ( timer ) { clearInterval( timer ); timer = 0; }
+		}
+
 		function check() {
+			if ( stopped ) { return; }
 			var ae = document.activeElement;
 			if ( ! isAdFrame( ae ) ) { counted = null; return; }
-			if ( ae === counted ) { return; }
+			if ( ae === counted || sticky.indexOf( ae ) !== -1 ) { return; }
+			// 🔴 우리가 포커스를 빼낸 지 1초 안에 같은 iframe 이 다시 포커스를 쥐고 있으면 사람이 누른 것이 아니다 —
+			//    네이버 앱(안드로이드 웹뷰) 등에서 iframe.blur() 가 듣지 않거나 광고가 포커스를 되가져간다.
+			//    0.5.1 은 이것을 새 클릭으로 세어, 한 번 누른 방문자가 2초마다 보고를 보내고 곧바로 차단됐다.
+			if ( released && released.el === ae && Date.now() - released.at < 1000 ) {
+				sticky.push( ae );
+				counted = ae;
+				return;
+			}
 			counted = ae;
+			reports++;
+			if ( reports > MAX_REPORTS ) { stop(); return; }
 			reportClick( false );
 			// 포커스가 광고 안에 남아 있으면 같은 광고를 또 눌러도 알 길이 없다.
-			// 조금 뒤 포커스를 문서로 돌려놓아 다음 클릭도 셀 수 있게 한다(광고 동작에는 영향 없음).
-			setTimeout( function () {
-				release( ae );
-			}, 1500 );
+			// 조금 뒤 포커스를 문서로 한 번 돌려놓아 다음 클릭도 셀 수 있게 한다(광고 동작에는 영향 없음).
+			setTimeout( function () { release( ae ); }, 1500 );
 		}
-		// 포커스를 광고 밖으로 돌려놓는다. 실제로 빠져나온 것을 확인한 뒤에만 «다시 셀 수 있음» 으로 바꾼다 —
-		// 사파리는 iframe.blur() 가 듣지 않을 때가 있어, 확인 없이 풀면 한 번 누른 것을 두 번 센다.
+
+		// 포커스를 광고 밖으로 한 번 돌려놓는다. 실제로 빠져나온 것을 확인한 뒤에만 «다시 셀 수 있음» 으로 바꾼다.
 		function release( ae ) {
+			if ( stopped ) { return; }
 			if ( document.visibilityState !== 'visible' ) {
 				// 광고를 따라 다른 화면에 가 있다 — 돌아왔을 때 다시 시도한다.
 				var back = function () {
@@ -162,8 +188,14 @@
 					document.body.focus( { preventScroll: true } );
 				}
 			} catch ( e ) {}
-			if ( document.activeElement !== ae ) { counted = null; }
+			if ( document.activeElement !== ae ) {
+				released = { el: ae, at: Date.now() };
+				counted = null;
+			} else {
+				sticky.push( ae ); // 못 빼냈다 — 이 iframe 은 이 페이지에서 더 세지 않는다.
+			}
 		}
+
 		window.addEventListener( 'blur', function () { setTimeout( check, 0 ); } );
 		window.addEventListener( 'pagehide', check );
 		document.addEventListener( 'visibilitychange', function () {
@@ -171,7 +203,7 @@
 		} );
 		// blur 가 오지 않는 경우(다른 iframe — 유튜브 등 — 에 포커스가 있다가 광고로 넘어감 ·
 		// 일부 모바일 브라우저)를 위해 포커스가 어디 있는지 가볍게 들여다본다.
-		setInterval( function () {
+		timer = setInterval( function () {
 			if ( document.visibilityState === 'visible' ) { check(); }
 		}, 400 );
 	}
