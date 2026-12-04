@@ -138,12 +138,21 @@
 		} ).catch( function () {} );
 	}
 
+	/**
+	 * 전면광고(vignette) iframe 인가.
+	 * 🔴 전면광고는 포커스만으로 세면 안 된다(2026-12-04 apt-view·ssomeday 실측):
+	 *    ① 뜨는 순간 광고가 **스스로 포커스를 가져간다** — 아무것도 안 눌러도 «광고 클릭» 이 된다(0.5.5 까지 그렇게 셌다).
+	 *    ② «광고 닫기»(`#dismiss-button`) 단추가 **광고 iframe 안**에 있다 — 닫기만 눌러도 포커스가 넘어간다.
+	 *    (하단 고정 광고의 닫기 탭은 iframe 밖이라 괜찮다.)
+	 */
+	function isVignette( el ) {
+		return !! ( el && el.tagName === 'IFRAME' && el.closest && el.closest( 'ins[data-vignette-loaded]' ) );
+	}
+
 	function isAdFrame( el ) {
 		if ( ! el || el.tagName !== 'IFRAME' ) { return false; }
-		// 🔴 전면광고(vignette)는 세지 않는다 — «광고 닫기» 단추가 광고 iframe 안에 있어서(2026-12-04 apt-view 실측
-		//    `#dismiss-button` 이 aswift iframe 안), 닫기만 눌러도 포커스가 넘어가 클릭으로 잡힌다.
-		//    배너를 한 번 누른 사람이 전면광고를 닫는 순간 차단되는 오탐이 된다. (하단 고정 광고의 닫기 탭은 iframe 밖이라 괜찮다.)
-		if ( el.closest && el.closest( 'ins[data-vignette-loaded]' ) ) { return false; }
+		// 전면광고는 여기서 세지 않는다 — 따로 가른다(isVignette · watchClicks 의 «전면광고» 부분).
+		if ( isVignette( el ) ) { return false; }
 		if ( el.closest && el.closest( '.adsbygoogle' ) ) { return true; }
 		var id  = el.id || '';
 		var src = el.getAttribute( 'src' ) || '';
@@ -166,9 +175,77 @@
 			if ( timer ) { clearInterval( timer ); timer = 0; }
 		}
 
+		/*
+		 * 전면광고 — 누른 다음에 무슨 일이 일어나는지로 가른다.
+		 *   뜨자마자 광고가 쥔 포커스는 한 번 빼낸다(armed). 그 뒤 포커스가 다시 들어오면 사람이 안을 누른 것(pending).
+		 *   닫기 → 구글이 원래 가려던 **우리 사이트 주소**로 옮긴다(실측: navigate → beforeunload → pagehide).
+		 *   광고 → 바깥 주소로 가거나(navigate 가 다른 출처) 새 창·앱이 열려 이 페이지가 가려진다(pagehide 없이 hidden).
+		 *   어디로 가는지 모르는 브라우저(Navigation API 없음)에서 페이지를 떠나면 세지 않는다 — 오탐보다 놓침이 낫다.
+		 */
+		var vig     = { el: null, armed: false, at: 0, pending: false, sticky: false };
+		var navSame = false; // 이 페이지가 우리 사이트 안으로 옮겨 가는 중(전면광고 닫기)
+		var navAway = false; // 바깥으로 옮겨 가는 중(광고)
+		var left    = false; // 이 페이지를 떠나는 중
+		var hasNav  = !! ( window.navigation && window.navigation.addEventListener );
+		if ( hasNav ) {
+			window.navigation.addEventListener( 'navigate', function ( e ) {
+				try {
+					if ( new URL( e.destination.url ).origin === location.origin ) { navSame = true; } else { navAway = true; }
+				} catch ( x ) {}
+			} );
+		}
+
+		function vignetteShown( el ) {
+			var ins = el && el.closest ? el.closest( 'ins' ) : null;
+			return !! ( ins && ins.offsetHeight > 0 && window.getComputedStyle( ins ).display !== 'none' );
+		}
+
+		function unfocus( ae ) {
+			try {
+				if ( document.activeElement === ae ) { ae.blur(); }
+				if ( document.activeElement === ae ) { window.focus(); }
+				if ( document.activeElement === ae && document.body ) {
+					if ( ! document.body.hasAttribute( 'tabindex' ) ) { document.body.setAttribute( 'tabindex', '-1' ); }
+					document.body.focus( { preventScroll: true } );
+				}
+			} catch ( e ) {}
+			return document.activeElement !== ae;
+		}
+
+		function checkVignette( ae ) {
+			if ( vig.el !== ae ) { vig = { el: ae, armed: false, at: 0, pending: false, sticky: false }; }
+			if ( vig.sticky || vig.pending ) { return; }
+			if ( ! vig.armed ) {
+				// 뜨자마자 광고가 스스로 쥔 포커스 — 사람이 누른 것이 아니다. 한 번 빼낸다.
+				if ( unfocus( ae ) ) { vig.armed = true; vig.at = Date.now(); } else { vig.sticky = true; }
+				return;
+			}
+			// 빼낸 지 1초 안에 되가져갔으면 사람이 아니다 — 이 전면광고는 더 보지 않는다.
+			if ( Date.now() - vig.at < 1000 ) { vig.sticky = true; return; }
+			vig.pending = true; // 사람이 안을 눌렀다 — 닫기인지 광고인지는 다음 일로 가른다.
+		}
+
+		// 페이지가 가려지거나 떠날 때 — 눌러 둔 전면광고가 광고였는지 정한다.
+		function vignetteLeave( how ) {
+			if ( stopped || ! vig.pending ) { return; }
+			if ( 'pagehide' === how ) {
+				left = true;
+				if ( navSame && ! navAway ) { vig.pending = false; return; } // 닫기 → 우리 글로 간다.
+				if ( ! hasNav ) { vig.pending = false; return; }              // 어디로 가는지 모른다 — 세지 않는다.
+			} else if ( left || navSame ) {
+				return; // 떠나는 중의 hidden — pagehide 쪽이 정한다.
+			}
+			vig.pending = false;
+			reports++;
+			if ( reports > MAX_REPORTS ) { stop(); return; }
+			reportClick( false );
+		}
+
 		function check() {
 			if ( stopped ) { return; }
 			var ae = document.activeElement;
+			if ( isVignette( ae ) ) { counted = null; checkVignette( ae ); return; }
+			if ( vig.pending && ! vignetteShown( vig.el ) ) { vig.pending = false; } // 닫히고 그 자리에 머묾.
 			if ( ! isAdFrame( ae ) ) { counted = null; return; }
 			if ( ae === counted || sticky.indexOf( ae ) !== -1 ) { return; }
 			// 🔴 우리가 포커스를 빼낸 지 1초 안에 같은 iframe 이 다시 포커스를 쥐고 있으면 사람이 누른 것이 아니다 —
@@ -201,15 +278,7 @@
 				document.addEventListener( 'visibilitychange', back );
 				return;
 			}
-			try {
-				if ( document.activeElement === ae ) { ae.blur(); }
-				if ( document.activeElement === ae ) { window.focus(); }
-				if ( document.activeElement === ae && document.body ) {
-					if ( ! document.body.hasAttribute( 'tabindex' ) ) { document.body.setAttribute( 'tabindex', '-1' ); }
-					document.body.focus( { preventScroll: true } );
-				}
-			} catch ( e ) {}
-			if ( document.activeElement !== ae ) {
+			if ( unfocus( ae ) ) {
 				released = { el: ae, at: Date.now() };
 				counted = null;
 			} else {
@@ -218,9 +287,13 @@
 		}
 
 		window.addEventListener( 'blur', function () { setTimeout( check, 0 ); } );
-		window.addEventListener( 'pagehide', check );
+		window.addEventListener( 'pagehide', function () { check(); vignetteLeave( 'pagehide' ); } );
 		document.addEventListener( 'visibilitychange', function () {
-			if ( document.visibilityState === 'hidden' ) { check(); }
+			if ( document.visibilityState === 'hidden' ) {
+				check();
+				// pagehide 가 뒤따르는지(떠나는 중인지) 본 뒤에 정한다 — 떠나는 페이지에서는 이 타이머가 돌지 않는다.
+				setTimeout( function () { vignetteLeave( 'hidden' ); }, 0 );
+			}
 		} );
 		// blur 가 오지 않는 경우(다른 iframe — 유튜브 등 — 에 포커스가 있다가 광고로 넘어감 ·
 		// 일부 모바일 브라우저)를 위해 포커스가 어디 있는지 가볍게 들여다본다.
