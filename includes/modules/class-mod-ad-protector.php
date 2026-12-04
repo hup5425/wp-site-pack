@@ -432,11 +432,7 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 		$bridge = $reuse ? '연결됨(' . implode( ' · ', $reuse ) . ')' : '미연결(자체 수집으로 동작)';
 		$now_ip = $this->client_ip();
 		?>
-		<div class="wsp-note">통계 플러그인: <strong><?php echo esc_html( $bridge ); ?></strong>
-			<?php if ( WSP_Stats_Bridge::has_client_ip() && empty( $s['proxy_cdn'] ) ) : ?>
-				— IP 판정은 아래 <strong>프록시/CDN 뒤에 있음</strong>을 켰을 때만 씁니다.
-			<?php endif; ?>
-		</div>
+		<div class="wsp-note">통계 플러그인: <strong><?php echo esc_html( $bridge ); ?></strong></div>
 		<div class="wsp-note">지금 이 화면에서 보이는 내 IP: <strong><?php echo esc_html( $now_ip ? $now_ip : '알 수 없음' ); ?></strong>
 			(허용 IP 칸에 넣을 값입니다. 프록시/CDN 설정을 바꾸면 이 값도 바뀝니다.)</div>
 
@@ -453,12 +449,14 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 				<span class="wsp-row-help">0 이면 영구 차단.</span></div>
 			<div class="wsp-row-control"><input type="number" name="unblock_days" min="0" max="3650" value="<?php echo esc_attr( $s['unblock_days'] ); ?>"> 일</div>
 		</div>
+		<?php
+		// 켜면 방문자의 진짜 IP 를 전달 헤더(CF-Connecting-IP 등)에서 읽는다. 끄면 서버가 직접 본 접속 주소만 쓴다 —
+		// 이 값은 아무나 지어낼 수 없어 더 안전하다. CDN 뒤인데 꺼 두면 방문자가 모두 같은 IP 로 보여 엉뚱한 차단이 난다.
+		// (예전에는 이 설명이 화면에 다 나와 세로로 길었다 — 사장님 지적 2026-12-04.)
+		?>
 		<div class="wsp-row">
 			<div class="wsp-row-label"><strong>프록시/CDN 뒤에 있음</strong>
-				<span class="wsp-row-help">Cloudflare 같은 CDN·프록시를 거쳐 들어오는 사이트면 켭니다.
-					켜야 방문자의 진짜 IP(CF-Connecting-IP 등)를 읽습니다.
-					끄면 서버가 직접 본 접속 주소만 씁니다 — 이 값은 아무나 지어낼 수 없어 더 안전합니다.
-					CDN 뒤인데 꺼 두면 방문자가 모두 같은 IP 로 보여 엉뚱한 차단이 납니다.</span></div>
+				<span class="wsp-row-help">Cloudflare 같은 CDN·프록시를 쓰는 사이트만 켭니다.</span></div>
 			<div class="wsp-row-control">
 				<label><input type="checkbox" name="proxy_cdn" value="1" <?php checked( $s['proxy_cdn'], 1 ); ?>> 프록시/CDN 뒤에 있음</label>
 			</div>
