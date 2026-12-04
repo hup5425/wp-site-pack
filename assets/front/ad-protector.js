@@ -140,6 +140,10 @@
 
 	function isAdFrame( el ) {
 		if ( ! el || el.tagName !== 'IFRAME' ) { return false; }
+		// 🔴 전면광고(vignette)는 세지 않는다 — «광고 닫기» 단추가 광고 iframe 안에 있어서(2026-12-04 apt-view 실측
+		//    `#dismiss-button` 이 aswift iframe 안), 닫기만 눌러도 포커스가 넘어가 클릭으로 잡힌다.
+		//    배너를 한 번 누른 사람이 전면광고를 닫는 순간 차단되는 오탐이 된다. (하단 고정 광고의 닫기 탭은 iframe 밖이라 괜찮다.)
+		if ( el.closest && el.closest( 'ins[data-vignette-loaded]' ) ) { return false; }
 		if ( el.closest && el.closest( '.adsbygoogle' ) ) { return true; }
 		var id  = el.id || '';
 		var src = el.getAttribute( 'src' ) || '';
