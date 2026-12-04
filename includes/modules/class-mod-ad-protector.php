@@ -369,6 +369,10 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 		};
 		$parse_cc = function ( $raw ) {
 			$out = array();
+			// 화면은 라벨마다 숨은 칸(block_countries[])으로 보낸다. 예전 모양(쉼표로 이은 글자)도 받는다.
+			if ( is_array( $raw ) ) {
+				$raw = implode( ',', array_map( 'strval', $raw ) );
+			}
 			foreach ( preg_split( '/[\s,]+/', strtoupper( (string) $raw ) ) as $c ) {
 				$c = trim( $c );
 				// 정확히 2글자 알파벳(ISO 3166-1 alpha-2)만 허용 — 'xx1' 같은 잘못된 입력은 버림.
@@ -392,6 +396,13 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 			'block_countries' => $parse_cc( $input['block_countries'] ?? '' ),
 			'modal_text'      => isset( $input['modal_text'] ) ? sanitize_textarea_field( (string) $input['modal_text'] ) : $s['modal_text'],
 		);
+	}
+
+	/** 차단 국가 고르기에 쓰는 나라 이름(코드 => 한글 이름, 가나다순). */
+	protected function countries() {
+		$file = WSP_DIR . 'includes/modules/ad-protector/countries.php';
+		$list = file_exists( $file ) ? include $file : array();
+		return is_array( $list ) ? $list : array();
 	}
 
 	protected function recent_blocks( $limit = 50 ) {
@@ -462,16 +473,35 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 			</div>
 		</div>
 		<div class="wsp-row">
-			<div class="wsp-row-label"><strong>허용 IP</strong><span class="wsp-row-help">한 줄에 하나 또는 쉼표.</span></div>
-			<div class="wsp-row-control"><textarea name="allow_ips" rows="3"><?php echo esc_textarea( implode( "\n", (array) $s['allow_ips'] ) ); ?></textarea></div>
+			<div class="wsp-row-label"><strong>허용 IP</strong><span class="wsp-row-help">여러 개는 쉼표로 나눕니다.</span></div>
+			<div class="wsp-row-control"><input type="text" class="wsp-wide" name="allow_ips" value="<?php echo esc_attr( implode( ', ', (array) $s['allow_ips'] ) ); ?>"></div>
 		</div>
 		<div class="wsp-row">
-			<div class="wsp-row-label"><strong>차단 IP</strong></div>
-			<div class="wsp-row-control"><textarea name="block_ips" rows="3"><?php echo esc_textarea( implode( "\n", (array) $s['block_ips'] ) ); ?></textarea></div>
+			<div class="wsp-row-label"><strong>차단 IP</strong><span class="wsp-row-help">여러 개는 쉼표로 나눕니다.</span></div>
+			<div class="wsp-row-control"><input type="text" class="wsp-wide" name="block_ips" value="<?php echo esc_attr( implode( ', ', (array) $s['block_ips'] ) ); ?>"></div>
 		</div>
 		<div class="wsp-row">
-			<div class="wsp-row-label"><strong>차단 국가</strong><span class="wsp-row-help">ISO 2자리 코드(예: CN, RU).</span></div>
-			<div class="wsp-row-control"><textarea name="block_countries" rows="2"><?php echo esc_textarea( implode( ', ', (array) $s['block_countries'] ) ); ?></textarea></div>
+			<div class="wsp-row-label"><strong>차단 국가</strong><span class="wsp-row-help">나라를 고르면 아래에 라벨로 붙습니다. 라벨의 × 를 누르면 빠집니다. 저장해야 반영됩니다.</span></div>
+			<div class="wsp-row-control">
+				<?php $names = $this->countries(); ?>
+				<div class="wsp-picker" data-name="block_countries[]">
+					<select class="wsp-picker-select">
+						<option value="">나라 고르기…</option>
+						<?php foreach ( $names as $code => $label ) : ?>
+							<option value="<?php echo esc_attr( $code ); ?>"><?php echo esc_html( $label . ' (' . $code . ')' ); ?></option>
+						<?php endforeach; ?>
+					</select>
+					<div class="wsp-picker-list">
+						<?php foreach ( (array) $s['block_countries'] as $code ) : ?>
+							<span class="wsp-label" data-value="<?php echo esc_attr( $code ); ?>">
+								<?php echo esc_html( ( isset( $names[ $code ] ) ? $names[ $code ] : $code ) . ' (' . $code . ')' ); ?>
+								<button type="button" class="wsp-label-x" aria-label="빼기">×</button>
+								<input type="hidden" name="block_countries[]" value="<?php echo esc_attr( $code ); ?>">
+							</span>
+						<?php endforeach; ?>
+					</div>
+				</div>
+			</div>
 		</div>
 		<div class="wsp-row">
 			<div class="wsp-row-label"><strong>차단 모달 문구</strong></div>

@@ -134,3 +134,15 @@
 .wsp-social-preview .wsp-social-naver_cafe,
 .wsp-social-preview .wsp-social-copy { border: 1px solid rgba(0,0,0,.14); }
 .wsp-social-preview .wsp-social-btn svg { width: 18px; height: 18px; flex: 0 0 auto; }
+
+/* ── 고르면 라벨로 붙는 선택(차단 국가 등) ── */
+.wsp-row-control input.wsp-wide { width: 100%; font-family: Consolas, Monaco, monospace; font-size: 13px; }
+.wsp-picker-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.wsp-label {
+	display: inline-flex; align-items: center; gap: 4px;
+	border: 1px solid #2271b1; border-radius: 14px; padding: 3px 4px 3px 11px; font-size: 13px; background: #f0f6fc; color: #0a4b78;
+}
+.wsp-label-x {
+	border: none; background: none; cursor: pointer; font-size: 16px; line-height: 1; padding: 0 5px; color: #0a4b78; border-radius: 50%;
+}
+.wsp-label-x:hover { background: #d0e3f5; color: #b32d2e; }

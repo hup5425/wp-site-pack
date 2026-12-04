@@ -27,6 +27,39 @@
 			sync();
 		} );
 
+		// ── 고르면 라벨로 붙는 선택(차단 국가 등) — 라벨의 × 로 뺀다 ──
+		document.querySelectorAll( '.wsp-picker' ).forEach( function ( box ) {
+			var sel  = box.querySelector( '.wsp-picker-select' );
+			var list = box.querySelector( '.wsp-picker-list' );
+			var name = box.getAttribute( 'data-name' );
+			if ( ! sel || ! list || ! name ) { return; }
+			list.addEventListener( 'click', function ( e ) {
+				var x = e.target.closest( '.wsp-label-x' );
+				if ( x ) { x.closest( '.wsp-label' ).remove(); }
+			} );
+			sel.addEventListener( 'change', function () {
+				var v = sel.value;
+				if ( ! v ) { return; }
+				var has = Array.prototype.some.call( list.querySelectorAll( '.wsp-label' ), function ( l ) {
+					return l.getAttribute( 'data-value' ) === v;
+				} );
+				if ( ! has ) {
+					var label = document.createElement( 'span' );
+					label.className = 'wsp-label';
+					label.setAttribute( 'data-value', v );
+					label.appendChild( document.createTextNode( sel.options[ sel.selectedIndex ].text + ' ' ) );
+					var x = document.createElement( 'button' );
+					x.type = 'button'; x.className = 'wsp-label-x'; x.setAttribute( 'aria-label', '빼기' ); x.textContent = '×';
+					label.appendChild( x );
+					var hid = document.createElement( 'input' );
+					hid.type = 'hidden'; hid.name = name; hid.value = v;
+					label.appendChild( hid );
+					list.appendChild( label );
+				}
+				sel.value = '';
+			} );
+		} );
+
 		// ── 복사 버튼(data-copy 값) ──
 		document.querySelectorAll( '.wsp-copy' ).forEach( function ( el ) {
 			el.addEventListener( 'click', function () {
