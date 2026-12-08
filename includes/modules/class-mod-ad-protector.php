@@ -38,6 +38,7 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 			'hide_hours'   => 24,  // 숨기는 시간(브라우저 기준이라 길어도 남이 피해 보지 않는다).
 			'window_min'   => 30,  // 숨긴 뒤 이 시간 안에 같은 IP 에서 또 오면 차단(IP 는 여러 사람이 돌려 써서 짧게 둔다).
 			'unblock_days' => 30,
+			'no_blog_ads'  => 0,   // 네이버 블로그에서 온 방문자에게 광고를 부르지 않는다(게재 제한 중인 계정의 사이트에서 켠다 · 2026-12-08).
 			'use_cf'       => 0,
 			'cf_token'     => '',
 			'cf_zone'      => '',
@@ -141,6 +142,12 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 			return;
 		}
 		echo "<script>try{var wspB=+localStorage.getItem('wsp_adp_b');if(wspB&&wspB>Date.now()){(window.adsbygoogle=window.adsbygoogle||[]).pauseAdRequests=1;document.documentElement.className+=' wsp-adp-blocked';}}catch(e){}</script>\n";
+		// 네이버 블로그에서 온 방문자 — 그 탭에서 보는 동안은 광고를 부르지 않는다(다음 쪽으로 넘어가도 · sessionStorage).
+		// 페이지 캐시가 있어도 되게 브라우저에서 가른다. 숨김·차단(wsp_adp_b)과는 따로 센다.
+		$s = $this->settings();
+		if ( ! empty( $s['no_blog_ads'] ) ) {
+			echo "<script>try{var wspH=(document.referrer.match(/^https?:\\/\\/([^\\/:]+)/)||[])[1]||'';if(/(^|\\.)blog\\.naver\\.com$/.test(wspH)||sessionStorage.getItem('wsp_adp_nb')){sessionStorage.setItem('wsp_adp_nb','1');(window.adsbygoogle=window.adsbygoogle||[]).pauseAdRequests=1;document.documentElement.className+=' wsp-adp-nb';}}catch(e){}</script>\n";
+		}
 	}
 
 	/** 지금 차단되면 며칠 뒤 풀리는지(초). 0 일(영구)이면 10년. */
@@ -604,6 +611,7 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 			'hide_hours'      => max( 1, min( 720, (int) ( $input['hide_hours'] ?? 24 ) ) ),
 			'window_min'      => max( 1, min( 1440, (int) ( $input['window_min'] ?? 30 ) ) ),
 			'unblock_days'    => max( 0, min( 3650, (int) ( $input['unblock_days'] ?? 30 ) ) ),
+			'no_blog_ads'     => empty( $input['no_blog_ads'] ) ? 0 : 1,
 			'use_cf'          => empty( $input['use_cf'] ) ? 0 : 1,
 			'cf_token'        => isset( $input['cf_token'] ) ? sanitize_text_field( (string) $input['cf_token'] ) : '',
 			'cf_zone'         => isset( $input['cf_zone'] ) ? sanitize_text_field( (string) $input['cf_zone'] ) : '',
@@ -722,6 +730,13 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 						<div class="wsp-adp-check">
 							<input type="checkbox" id="wsp-adp-modal" name="show_modal" value="1" <?php checked( $s['show_modal'], 1 ); ?>>
 							<input type="text" class="wsp-wide" name="modal_text" aria-label="안내 문구" value="<?php echo esc_attr( $s['modal_text'] ); ?>">
+						</div>
+					</div>
+					<div class="wsp-adp-f">
+						<label for="wsp-adp-noblog">블로그 유입</label>
+						<div class="wsp-adp-check">
+							<input type="checkbox" id="wsp-adp-noblog" name="no_blog_ads" value="1" <?php checked( $s['no_blog_ads'], 1 ); ?>>
+							<label for="wsp-adp-noblog">네이버 블로그에서 온 방문자에게 광고 안 부르기</label>
 						</div>
 					</div>
 				</div>
