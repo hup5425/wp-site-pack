@@ -48,8 +48,6 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 			// 차단 때 안내창 — 기본은 끔(사장님 결정 2026-12-04). 일부러 누르는 사람에게 «걸렸다» 고 알려 주면
 			// 브라우저를 바꿔 다시 온다. 끄면 광고만 조용히 빠진다.
 			'show_modal'   => 0,
-			// 봇(검색·AI 수집기·자동화 브라우저)에게는 광고를 부르지 않는다(0.5.9). 구글 것은 건드리지 않는다.
-			'no_bot_ads'   => 1,
 			'modal_text'   => '비정상적인 광고 클릭이 감지되어 이 페이지의 광고 표시가 제한되었습니다.',
 		);
 	}
@@ -142,16 +140,6 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 		if ( is_admin() ) {
 			return;
 		}
-		$s = $this->settings();
-		if ( ! empty( $s['no_bot_ads'] ) ) {
-			// 봇에게는 광고를 부르지 않는다(0.5.9) — 봇이 자바스크립트까지 실행하면 광고 요청·노출이 생기고,
-			// 그것은 애드센스가 말하는 무효 트래픽이다(2026-12-07 rewrite 실측: OAI-SearchBot 이 하루 900쪽).
-			// 판단은 방문자 쪽에서 한다(이 HTML 은 캐시되어 모두에게 같은 글자로 나간다).
-			//  · 이름을 밝힌 봇(UA) · 자동화 브라우저(navigator.webdriver · HeadlessChrome)
-			//  · 🔴 UA 에 google 이 든 것은 **건드리지 않는다**(Googlebot · Mediapartners-Google · AdsBot 등 — 애드센스 자신의 수집기).
-			//  · `bot` 은 뒤에 / ; 가 붙거나 끝일 때만(«CUBOT» 같은 기기 이름을 봇으로 보지 않게) · 다음 앱(DaumApps)은 사람이다.
-			echo '<script>try{var wspU=navigator.userAgent||"";if(!/google/i.test(wspU)&&(navigator.webdriver===true||/bot[\/;]|bot$|crawl|spider|slurp|HeadlessChrome|Lighthouse|GTmetrix|PTST|facebookexternalhit|meta-externalagent|ChatGPT-User|Claude-User|Yeti\/|Daumoa|python-requests/i.test(wspU))){window.wspBot=1;(window.adsbygoogle=window.adsbygoogle||[]).pauseAdRequests=1;}}catch(e){}</script>' . "\n";
-		}
 		echo "<script>try{var wspB=+localStorage.getItem('wsp_adp_b');if(wspB&&wspB>Date.now()){(window.adsbygoogle=window.adsbygoogle||[]).pauseAdRequests=1;document.documentElement.className+=' wsp-adp-blocked';}}catch(e){}</script>\n";
 	}
 
@@ -181,7 +169,6 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
  *  blocks  : 새로 차단한 횟수(숨긴 뒤 같은 IP 에서 또 클릭)
 	 *  refused : 이미 차단된 방문자가 또 누른 횟수(광고가 숨기 전 그 페이지에서)
 	 *  over    : (0.5.7 까지) 브라우저 집계로 걸린 차단 — 이제 쓰지 않는다
-	 *  bots    : 봇으로 보고 광고를 부르지 않은 페이지 수(0.5.9)
 	 *
 	 * 60일치만 둔다. 자동 로드하지 않는다(클릭이 있을 때만 읽고 쓴다).
 	 * 애드센스가 보고한 클릭 수와 clicks 를 견주면 감지율이 나온다.
@@ -225,11 +212,6 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 	 */
 	public function ajax_status() {
 		nocache_headers();
-		// 머리 스크립트가 봇으로 본 방문 — 광고는 이미 멈췄다. 세기만 하고 끝낸다(감시하지 않는다).
-		if ( ! empty( $_POST['bot'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing
-			$this->bump( 'bots' );
-			wp_send_json_success( array( 'state' => 'off' ) );
-		}
 		if ( $this->is_exempt_user() ) {
 			wp_send_json_success( array( 'state' => 'off' ) );
 		}
@@ -627,7 +609,6 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 			'cf_zone'         => isset( $input['cf_zone'] ) ? sanitize_text_field( (string) $input['cf_zone'] ) : '',
 			'proxy_cdn'       => empty( $input['proxy_cdn'] ) ? 0 : 1,
 			'show_modal'      => empty( $input['show_modal'] ) ? 0 : 1,
-			'no_bot_ads'      => empty( $input['no_bot_ads'] ) ? 0 : 1,
 			'allow_ips'       => $parse_ips( $input['allow_ips'] ?? '' ),
 			'block_ips'       => $parse_ips( $input['block_ips'] ?? '' ),
 			'block_countries' => $parse_cc( $input['block_countries'] ?? '' ),
@@ -712,7 +693,6 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 				<div class="wsp-adp-stat"><b><?php echo (int) ( $num( $yday, 'clicks' ) + $num( $yday, 'refused' ) ); ?></b><span>어제 감지한 클릭</span></div>
 				<div class="wsp-adp-stat"><b><?php echo (int) $num( $yday, 'blocks' ); ?></b><span>어제 새로 차단</span></div>
 				<div class="wsp-adp-stat"><b><?php echo (int) $active; ?></b><span>지금 차단 중</span></div>
-				<div class="wsp-adp-stat"><b><?php echo (int) $num( $today, 'bots' ); ?></b><span>오늘 봇에게 광고 안 부름</span></div>
 				<div class="wsp-adp-meta">
 					내 IP <code><?php echo esc_html( $now_ip ? $now_ip : '알 수 없음' ); ?></code><br>
 					방문자통계 <?php echo $stats_on ? '연결됨' : '미연결'; ?>
@@ -736,10 +716,6 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 							<input type="number" name="unblock_days" min="0" max="3650" value="<?php echo esc_attr( $s['unblock_days'] ); ?>"> 일 차단
 							<em>0 입력 시 영구 차단</em>
 						</div>
-					</div>
-					<div class="wsp-adp-f">
-						<label>봇</label>
-						<div><label><input type="checkbox" name="no_bot_ads" value="1" <?php checked( $s['no_bot_ads'], 1 ); ?>> 봇에게는 광고 안 부르기</label></div>
 					</div>
 					<div class="wsp-adp-f">
 						<label>안내창</label>

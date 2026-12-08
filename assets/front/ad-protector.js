@@ -327,8 +327,6 @@
 
 	document.addEventListener( 'DOMContentLoaded', function () {
 		if ( ! cfg.ajax || ! cfg.status || ! cfg.click ) { return; }
-		// 머리 스크립트가 봇으로 본 방문 — 광고 요청은 이미 멈췄다. 서버에 한 번 알려 세기만 하고 감시는 하지 않는다.
-		if ( window.wspBot ) { post( cfg.status, { bot: 1 } ).catch( function () {} ); return; }
 		// 이 요청 하나가 정한다: 차단 여부 · 안내 문구 · nonce · 숨길 횟수 · 숨기는 시간.
 		post( cfg.status ).then( function ( res ) {
 			if ( ! res || ! res.success || ! res.data ) { return; }
