@@ -8,7 +8,5 @@
 	position: absolute; top: 8px; right: 10px; background: none; border: none;
 	font-size: 24px; line-height: 1; cursor: pointer; color: #888;
 }
-/* 차단 시 광고 숨김 */
-html.wsp-adp-blocked ins.adsbygoogle,
-body.wsp-adp-blocked ins.adsbygoogle,
-html.wsp-adp-nb ins.adsbygoogle { display: none !important; }
+/* 🔴 광고 칸(ins.adsbygoogle)을 display:none 으로 가리지 않는다 — 구글이 피하라고 적은 방식이다
+ *    (support.google.com/adsense/answer/1354736 · 사장님 결정 2026-12-08). 광고를 빼는 길은 «안 부르기»(pauseAdRequests)뿐. */
