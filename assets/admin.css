@@ -164,10 +164,13 @@
 .wsp-adp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 12px; }
 .wsp-adp-card { border: 1px solid #e2e4e7; border-radius: 8px; padding: 10px 16px 12px; }
 .wsp-adp-card h3, .wsp-adp-loghead h3 { margin: 2px 0 8px; font-size: 14px; }
-.wsp-adp-f { display: grid; grid-template-columns: 74px 1fr; gap: 10px; align-items: center; padding: 5px 0; }
+.wsp-adp-f { display: grid; grid-template-columns: 84px 1fr; gap: 10px; align-items: center; padding: 5px 0; }
 .wsp-adp-f > label { font-weight: 600; font-size: 13px; }
 .wsp-adp-f input[type=number] { width: 68px; }
 .wsp-adp-f > div { min-width: 0; }
+.wsp-adp-f > label { white-space: nowrap; }
+.wsp-adp-check { display: flex; align-items: center; gap: 6px; }
+.wsp-adp-check input[type=checkbox] { flex: none; margin: 0; }
 .wsp-adp-f input.wsp-wide { width: 100%; min-width: 0; box-sizing: border-box; font-family: inherit; font-size: 13px; }
 .wsp-adp .wsp-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .wsp-adp .wsp-picker-list { margin-top: 0; }

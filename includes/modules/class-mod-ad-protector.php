@@ -718,12 +718,11 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 						</div>
 					</div>
 					<div class="wsp-adp-f">
-						<label>안내창</label>
-						<div><label><input type="checkbox" name="show_modal" value="1" <?php checked( $s['show_modal'], 1 ); ?>> 차단될 때 안내창 띄우기</label></div>
-					</div>
-					<div class="wsp-adp-f">
-						<label>안내 문구</label>
-						<div><input type="text" class="wsp-wide" name="modal_text" value="<?php echo esc_attr( $s['modal_text'] ); ?>"></div>
+						<label for="wsp-adp-modal">안내창 띄우기</label>
+						<div class="wsp-adp-check">
+							<input type="checkbox" id="wsp-adp-modal" name="show_modal" value="1" <?php checked( $s['show_modal'], 1 ); ?>>
+							<input type="text" class="wsp-wide" name="modal_text" aria-label="안내 문구" value="<?php echo esc_attr( $s['modal_text'] ); ?>">
+						</div>
 					</div>
 				</div>
 
