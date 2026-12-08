@@ -738,9 +738,12 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 						</div>
 					</div>
 					<div class="wsp-adp-f">
+						<label>봇</label>
+						<div><label><input type="checkbox" name="no_bot_ads" value="1" <?php checked( $s['no_bot_ads'], 1 ); ?>> 봇에게는 광고 안 부르기</label></div>
+					</div>
+					<div class="wsp-adp-f">
 						<label>안내창</label>
-						<div><label><input type="checkbox" name="show_modal" value="1" <?php checked( $s['show_modal'], 1 ); ?>> 차단될 때 안내창 띄우기</label> <em>끄면 광고만 조용히 빠집니다(권장)</em></div>
-						<div><label><input type="checkbox" name="no_bot_ads" value="1" <?php checked( $s['no_bot_ads'], 1 ); ?>> 봇에게는 광고를 부르지 않기</label> <em>검색·AI 수집 봇과 자동화 브라우저가 페이지를 열어도 광고 요청이 나가지 않습니다. 구글 봇은 그대로 둡니다(권장)</em></div>
+						<div><label><input type="checkbox" name="show_modal" value="1" <?php checked( $s['show_modal'], 1 ); ?>> 차단될 때 안내창 띄우기</label></div>
 					</div>
 					<div class="wsp-adp-f">
 						<label>안내 문구</label>
@@ -847,7 +850,6 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 				</table>
 				</div>
 			<?php endif; ?>
-			<p class="wsp-adp-foot">로그인한 관리자·에디터는 세지 않습니다. 광고를 눌러 포커스가 광고로 넘어간 것을 클릭으로 세며(PC·모바일), 숨기거나 차단하면 그 자리에서 광고를 빼고 다음 페이지부터 광고를 부르지 않습니다. 숨김은 차단 기록에 남지 않습니다. 지역·통신사는 IP 로 짐작한 값이라 틀릴 수 있습니다.</p>
 		</div>
 		<?php
 	}
