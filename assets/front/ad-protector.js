@@ -183,6 +183,18 @@
 			|| /googlesyndication\.com|doubleclick\.net|googleads\./.test( src );
 	}
 
+	/**
+	 * 사람이 이 페이지(광고 iframe 안 포함)를 한 번이라도 눌렀나.
+	 * 🔴 네이버 앱에서는 글이 뜨자마자 광고가 **스스로 포커스를 쥔다** — 안 누른 방문자를 클릭으로 세어 24시간 광고를 숨겼다
+	 *    (2026-12-07 여섯 사이트: 클릭 678건 중 324건이 글이 뜬 지 3초 안 · 그중 313건이 네이버 앱 · rewrite 는 애드센스의 2.4배).
+	 *    광고 iframe 안을 누르면 브라우저가 바깥 페이지에도 «사람이 눌렀다» 를 알려 준다. 화면을 밀기만 한 것은 누른 것이 아니다.
+	 *    한 번 켜지면 안 꺼지는 hasBeenActive 를 본다 — isActive 는 광고가 새 창을 열면 바로 꺼진다.
+	 */
+	function humanPressed() {
+		var ua = navigator.userActivation;
+		return ! ua || ua.hasBeenActive; // 모르는 브라우저는 예전처럼 센다.
+	}
+
 	// 한 페이지에서 보내는 클릭 보고의 상한. 무엇이 잘못되더라도 서버를 두드리는 고리가 되지 않게 한다.
 	var MAX_REPORTS = 3;
 
@@ -271,6 +283,7 @@
 			if ( vig.pending && ! vignetteShown( vig.el ) ) { vig.pending = false; } // 닫히고 그 자리에 머묾.
 			if ( ! isAdFrame( ae ) ) { counted = null; return; }
 			if ( ae === counted || sticky.indexOf( ae ) !== -1 ) { return; }
+			if ( ! humanPressed() ) { return; } // 광고가 스스로 쥔 포커스 — 그대로 두고, 사람이 누르면 그때 센다.
 			// 🔴 우리가 포커스를 빼낸 지 1초 안에 같은 iframe 이 다시 포커스를 쥐고 있으면 사람이 누른 것이 아니다 —
 			//    네이버 앱(안드로이드 웹뷰) 등에서 iframe.blur() 가 듣지 않거나 광고가 포커스를 되가져간다.
 			//    0.5.1 은 이것을 새 클릭으로 세어, 한 번 누른 방문자가 2초마다 보고를 보내고 곧바로 차단됐다.
