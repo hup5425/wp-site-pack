@@ -10,18 +10,3 @@
 }
 /* 🔴 광고 칸(ins.adsbygoogle)을 display:none 으로 가리지 않는다 — 구글이 피하라고 적은 방식이다
  *    (support.google.com/adsense/answer/1354736 · 사장님 결정 2026-12-08). 광고를 빼는 길은 «안 부르기»(pauseAdRequests)뿐. */
-
-/* 본문 광고 칸 높이를 미리 잡는다 — 광고가 늦게 그려질 때 아래 문단·버튼이 밀려 잘못 눌리지 않게(사장님 지시 2026-12-14).
- * 칸(ins)은 건드리지 않고 그 칸을 싼 Ad Inserter 상자(.code-block)에 최소 높이만 준다.
- * 높이는 애드센스 반응형(data-ad-format="auto")이 광고를 부르는 순간 칸에 스스로 주는 높이를 잰 값이다
- * (시험 광고로 rewrite·sdgn·licen 실제 글에서 2026-12-14): 폭 480 이하 = 화면 폭과 같은 정사각(320→320 · 390→390 · 480→480),
- * 그보다 넓으면 280(500·600·768·1024·1280 모두). 추천 콘텐츠(autorelaxed)는 336~1698 로 들쭉날쭉해 잡지 않는다.
- * 높이가 고정된 칸(height:120px 등)은 이미 자리가 있다. 자동광고(앵커·전면·본문 사이)는 Ad Inserter 상자 밖이라 상관없다.
- * 광고가 안 채워졌거나(unfilled) 이 브라우저에 광고를 안 부르는 동안(차단·블로그 유입)은 빈 자리를 남기지 않는다. */
-.code-block:has(> ins.adsbygoogle[data-ad-format="auto"]) { min-height: 280px; }
-@media (max-width: 480px) {
-	.code-block:has(> ins.adsbygoogle[data-ad-format="auto"]) { min-height: 100vw; }
-}
-.code-block:has(> ins.adsbygoogle[data-ad-status="unfilled"]),
-html.wsp-adp-blocked .code-block:has(> ins.adsbygoogle[data-ad-format="auto"]),
-html.wsp-adp-nb .code-block:has(> ins.adsbygoogle[data-ad-format="auto"]) { min-height: 0; }
