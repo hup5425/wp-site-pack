@@ -25,7 +25,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class WSP_Mod_Ad_Protector extends WSP_Module {
 
 	/** 차단 기록 표 버전 — 2: 지역·통신사·눌린 글·유입·기기·차단 방식 칸(0.5.5). */
-	const DB_VER = 2;
+	const DB_VER = 3;
 
 	public function id()   { return 'ad_protector'; }
 	public function name() { return '애드 프로텍터'; }
@@ -58,6 +58,12 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 		return $wpdb->prefix . 'wsp_ad_blocks';
 	}
 
+	/** 광고 클릭 재기 표(0.5.18) — 뜬 뒤 몇 ms 만에 눌렸나 · 누르고 몇 ms 만에 돌아왔나. IP·주소는 두지 않는다. */
+	protected function clicks_table() {
+		global $wpdb;
+		return $wpdb->prefix . 'wsp_ad_clicks';
+	}
+
 	public function on_activate() {
 		global $wpdb;
 		$table   = $this->table();
@@ -83,6 +89,22 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 		) {$charset};";
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 		dbDelta( $sql );
+		// kind: c 센 클릭 · r 이미 차단된 방문자 · d 3초 안 연타 · a 허용 IP
+		// page_ms: 페이지를 연 때부터 클릭까지 · shown_ms: 눌린 광고 칸이 그려진 때부터 클릭까지 · back_ms: 누르고 돌아오기까지(NULL = 안 돌아옴)
+		$ct = $this->clicks_table();
+		dbDelta( "CREATE TABLE {$ct} (
+			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+			clicked_at DATETIME NOT NULL,
+			slot VARCHAR(60) NOT NULL DEFAULT '',
+			kind CHAR(1) NOT NULL DEFAULT 'c',
+			page_ms INT UNSIGNED NULL,
+			shown_ms INT UNSIGNED NULL,
+			back_ms INT UNSIGNED NULL,
+			cid CHAR(16) NOT NULL DEFAULT '',
+			PRIMARY KEY (id),
+			KEY clicked_at (clicked_at),
+			KEY cid (cid)
+		) {$charset};" );
 		update_option( 'wsp_adp_db', self::DB_VER );
 	}
 
@@ -105,6 +127,9 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 		// AJAX: 클릭 카운트.
 		add_action( 'wp_ajax_wsp_ad_click', array( $this, 'ajax_click' ) );
 		add_action( 'wp_ajax_nopriv_wsp_ad_click', array( $this, 'ajax_click' ) );
+		// AJAX: 광고를 누른 방문자가 돌아왔다(재기만 — 세거나 막지 않는다).
+		add_action( 'wp_ajax_wsp_ad_back', array( $this, 'ajax_back' ) );
+		add_action( 'wp_ajax_nopriv_wsp_ad_back', array( $this, 'ajax_back' ) );
 		// 만료 차단 자동 해제(가벼운 게이트).
 		add_action( 'wp_loaded', array( $this, 'maybe_purge_expired' ) );
 	}
@@ -126,6 +151,7 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 			'ajax'   => admin_url( 'admin-ajax.php' ),
 			'status' => 'wsp_ad_status',
 			'click'  => 'wsp_ad_click',
+			'back'   => 'wsp_ad_back',
 		), 'WSP_ADP' );
 	}
 
@@ -303,9 +329,11 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 			wp_send_json_success( array( 'blocked' => 0 ) );
 		}
 		if ( in_array( $ip, (array) $s['allow_ips'], true ) ) {
+			$this->log_click( 'a' );
 			wp_send_json_success( array( 'blocked' => 0 ) );
 		}
 		if ( $this->is_blocked( $ip ) ) {
+			$this->log_click( 'r' );
 			$this->bump( 'refused' );
 			wp_send_json_success( array( 'blocked' => 1, 'text' => $s['modal_text'], 'ttl' => DAY_IN_SECONDS ) );
 		}
@@ -321,9 +349,11 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 
 		// 연타는 봐준다 — 앞 클릭 뒤 3초 안에 온 것은 같은 클릭으로 본다(세지도 차단하지도 않는다).
 		if ( $last && $now - $last <= 3 ) {
+			$this->log_click( 'd' );
 			wp_send_json_success( array( 'blocked' => 0, 'hide' => $count >= $max ? 1 : 0, 'ttl' => $this->hide_ttl() ) );
 		}
 
+		$this->log_click( 'c' );
 		$this->bump( 'clicks' );
 		$count++;
 		set_transient( $key, array( 'n' => $count, 't' => $now ), $window );
@@ -340,6 +370,47 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 			wp_send_json_success( array( 'blocked' => 0, 'hide' => 1, 'ttl' => $this->hide_ttl() ) );
 		}
 		wp_send_json_success( array( 'blocked' => 0 ) );
+	}
+
+	/** 클릭 보고에 붙어 온 재기 값을 한 줄 남긴다(동작에는 영향 없음 · 실패해도 조용히). */
+	protected function log_click( $kind ) {
+		global $wpdb;
+		$ms   = function ( $k ) {
+			$v = isset( $_POST[ $k ] ) ? trim( wp_unslash( $_POST[ $k ] ) ) : ''; // phpcs:ignore WordPress.Security
+			return ( '' === $v || ! is_numeric( $v ) ) ? null : min( 86400000, max( 0, (int) $v ) );
+		};
+		$slot = isset( $_POST['slot'] ) ? sanitize_text_field( wp_unslash( $_POST['slot'] ) ) : ''; // phpcs:ignore WordPress.Security
+		$cid  = isset( $_POST['cid'] ) ? preg_replace( '/[^0-9a-f]/', '', strtolower( (string) wp_unslash( $_POST['cid'] ) ) ) : ''; // phpcs:ignore WordPress.Security
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->insert( $this->clicks_table(), array(
+			'clicked_at' => current_time( 'mysql' ),
+			'slot'     => mb_substr( $slot, 0, 60 ),
+			'kind'     => $kind,
+			'page_ms'  => $ms( 'pms' ),
+			'shown_ms' => $ms( 'sms' ),
+			'cid'      => substr( $cid, 0, 16 ),
+		) );
+	}
+
+	/** 광고를 누른 방문자가 돌아왔다 — 그 클릭 줄에 걸린 시간을 적는다(한 번만 · 1시간 안의 줄만). */
+	public function ajax_back() {
+		nocache_headers();
+		if ( ! check_ajax_referer( 'wsp_ad', 'nonce', false ) || $this->is_exempt_user() ) {
+			wp_send_json_success();
+		}
+		$cid = isset( $_POST['cid'] ) ? preg_replace( '/[^0-9a-f]/', '', strtolower( (string) wp_unslash( $_POST['cid'] ) ) ) : ''; // phpcs:ignore WordPress.Security
+		$ms  = isset( $_POST['ms'] ) ? (int) $_POST['ms'] : -1; // phpcs:ignore WordPress.Security
+		if ( 16 !== strlen( $cid ) || $ms < 0 || $ms > 30 * MINUTE_IN_SECONDS * 1000 ) {
+			wp_send_json_success();
+		}
+		global $wpdb;
+		$t = $this->clicks_table();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->query( $wpdb->prepare(
+			"UPDATE {$t} SET back_ms = %d WHERE cid = %s AND back_ms IS NULL AND clicked_at >= %s",
+			$ms, $cid, gmdate( 'Y-m-d H:i:s', current_time( 'timestamp' ) - HOUR_IN_SECONDS )
+		) );
+		wp_send_json_success();
 	}
 
 	protected function block_ip( $ip, $hash, $clicks, $how = 'ip' ) {
@@ -546,6 +617,12 @@ class WSP_Mod_Ad_Protector extends WSP_Module {
 			"DELETE FROM {$table} WHERE expires_at IS NOT NULL AND expires_at <= %s",
 			current_time( 'mysql' )
 		) );
+		// 재기 표는 60일치만(하루치 숫자 wsp_adp_daily 와 같은 기간).
+		$ct = $this->clicks_table();
+		if ( $wpdb->get_var( "SHOW TABLES LIKE '{$ct}'" ) === $ct ) { // phpcs:ignore WordPress.DB
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$wpdb->query( $wpdb->prepare( "DELETE FROM {$ct} WHERE clicked_at < %s", gmdate( 'Y-m-d H:i:s', current_time( 'timestamp' ) - 60 * DAY_IN_SECONDS ) ) );
+		}
 	}
 
 	public function sanitize( $input ) {

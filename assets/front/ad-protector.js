@@ -119,13 +119,103 @@
 		return list.length >= max;
 	}
 
+	/*
+	 * 재기(0.5.18 · 사장님 지시 2026-12-14) — 광고 동작(부르기·숨김·차단)은 바꾸지 않고 기록만 더한다.
+	 *   ① 뜬 뒤 몇 ms 만에 눌렸나: 눌린 광고 칸이 그려진 때(ins 에 data-ad-status="filled" 가 붙거나 안의 iframe 이 보인 때)부터 클릭까지.
+	 *      페이지를 연 때부터 클릭까지(performance.now)도 함께.
+	 *   ② 누르고 몇 ms 만에 돌아왔나: 클릭 때 sessionStorage 에 시각을 적고, 새 탭이면 이 페이지가 가려졌다가 다시 보인 때,
+	 *      같은 탭이면 뒤로 가기(pageshow persisted) 또는 같은 글이 다시 열린 때까지. 30분 안에 안 오면 안 보낸다(= 안 돌아옴).
+	 *   서버는 IP 없이 사이트별 표(wsp_ad_clicks)에 시각·칸 이름·두 값만 쌓는다.
+	 */
+	var K_BACK  = 'wsp_adp_rt';           // 누른 광고 — {cid, t, u}
+	var BACK_MAX = 30 * 60 * 1000;
+	var shownAt = window.WeakMap ? new WeakMap() : null;
+	function stampAds( when ) {
+		if ( ! shownAt ) { return; }
+		// 채워진 때(filled)를 먼저 쓴다 — 애드센스는 광고를 부르는 순간 빈 iframe 부터 넣으므로 «iframe 이 보인 때» 는 그보다 이르다.
+		// filled 가 안 붙는 칸(자동광고 일부)만 iframe 이 보인 때를 쓴다.
+		var now = when || performance.now();
+		var list = document.querySelectorAll( 'ins.adsbygoogle' );
+		for ( var i = 0; i < list.length; i++ ) {
+			var ins = list[ i ];
+			var rec = shownAt.get( ins ) || {};
+			if ( rec.f ) { continue; }
+			if ( ins.getAttribute( 'data-ad-status' ) === 'filled' ) { rec.f = now; }
+			var fr = ins.querySelector( 'iframe' );
+			if ( ! rec.v && fr && fr.offsetHeight > 0 ) { rec.v = now; }
+			if ( rec.f || rec.v ) { shownAt.set( ins, rec ); }
+		}
+	}
+	( function watchShown() {
+		if ( ! shownAt || ! window.MutationObserver ) { return; }
+		var queued = false;
+		new MutationObserver( function () {
+			if ( queued ) { return; }
+			queued = true;
+			var t = performance.now(); // 바뀐 때 — 훑는 것은 조금 뒤에 몰아서
+			setTimeout( function () { queued = false; stampAds( t ); }, 50 );
+		} ).observe( document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: [ 'data-ad-status' ] } );
+		stampAds();
+	} )();
+
+	/** 광고 칸 이름 — 칸 앞의 HTML 주석(<!-- re_bp1 -->), 없으면 슬롯 번호, 자동광고는 종류. */
+	function slotName( ins ) {
+		if ( ! ins ) { return 'unknown'; }
+		var n = ins.previousSibling;
+		for ( var i = 0; n && i < 4; i++, n = n.previousSibling ) {
+			if ( n.nodeType === 8 ) { return String( n.nodeValue || '' ).trim().slice( 0, 60 ); }
+			if ( n.nodeType === 1 && n.tagName !== 'SCRIPT' ) { break; }
+		}
+		if ( ins.hasAttribute( 'data-vignette-loaded' ) ) { return 'auto:vignette'; }
+		if ( ins.hasAttribute( 'data-anchor-status' ) || ins.hasAttribute( 'data-anchor-shown' ) ) { return 'auto:anchor'; }
+		var slot = ins.getAttribute( 'data-ad-slot' );
+		return slot ? 'slot:' + slot.slice( 0, 30 ) : 'auto';
+	}
+
+	var meta = {}; // 이번 클릭 보고에 붙여 보낼 재기 값
+	function noteClick( el ) {
+		var ins = el && el.closest ? el.closest( 'ins' ) : null;
+		var now = performance.now();
+		stampAds();
+		var rec = ins && shownAt ? shownAt.get( ins ) : null;
+		var at = rec ? ( rec.f || rec.v ) : undefined;
+		var cid = '';
+		for ( var i = 0; i < 16; i++ ) { cid += Math.floor( Math.random() * 16 ).toString( 16 ); }
+		meta = { slot: slotName( ins ), pms: Math.round( now ), sms: undefined === at ? '' : Math.max( 0, Math.round( now - at ) ), cid: cid };
+		try { window.sessionStorage.setItem( K_BACK, JSON.stringify( { cid: cid, t: Date.now(), u: location.pathname } ) ); } catch ( e ) {}
+		// 가려지는 순간(모바일에서 광고를 눌러 넘어감)에 센 클릭이면 이미 «떠난» 상태다.
+		leftSinceClick = document.visibilityState === 'hidden';
+	}
+
+	var leftSinceClick = false; // 누른 뒤 이 페이지가 한 번 가려졌나(새 탭·앱으로 넘어감)
+	/** 돌아왔다 — 누른 시각부터 지금까지를 보낸다(한 번만). */
+	function reportBack() {
+		var rec = null;
+		try { rec = JSON.parse( window.sessionStorage.getItem( K_BACK ) || 'null' ); } catch ( e ) { rec = null; }
+		if ( ! rec || ! rec.cid || ! rec.t ) { return; }
+		var ms = Date.now() - rec.t;
+		if ( rec.u !== location.pathname || ms < 0 || ms > BACK_MAX ) {
+			try { window.sessionStorage.removeItem( K_BACK ); } catch ( e ) {}
+			return;
+		}
+		if ( ! nonce ) { return; } // 새로 열린 페이지 — 상태 응답(nonce)을 받은 뒤 다시 부른다.
+		try { window.sessionStorage.removeItem( K_BACK ); } catch ( e ) {}
+		post( cfg.back || 'wsp_ad_back', { nonce: nonce, cid: rec.cid, ms: ms } ).catch( function () {} );
+	}
+	document.addEventListener( 'visibilitychange', function () {
+		if ( document.visibilityState === 'hidden' ) { leftSinceClick = true; return; }
+		if ( leftSinceClick ) { leftSinceClick = false; reportBack(); }
+	} );
+	window.addEventListener( 'pageshow', function ( e ) { if ( e.persisted ) { reportBack(); } } );
+
 	var stopped    = false; // 숨겼거나 차단됐거나 보고 상한을 넘었다 — 이 페이지에서는 더 보지도 보내지도 않는다.
 	var lastReport = 0;
-	function reportClick() {
+	function reportClick( el ) {
 		if ( stopped ) { return; }
 		var now = Date.now();
 		if ( now - lastReport < 1000 ) { return; } // 같은 클릭이 두 길로 잡히는 것 · 연타 방지.
 		lastReport = now;
+		noteClick( el );
 		// 숨길 횟수에 닿았으면 서버 답을 기다리지 않고 바로 숨긴다(페이지를 떠나는 중이어도 표시는 남는다).
 		if ( countLocal() ) {
 			stopped = true;
@@ -136,7 +226,7 @@
 	}
 
 	function send( retried ) {
-		post( cfg.click, { nonce: nonce, ref: firstRef() } ).then( function ( res ) {
+		post( cfg.click, { nonce: nonce, ref: firstRef(), slot: meta.slot || '', pms: meta.pms || 0, sms: meta.sms, cid: meta.cid || '' } ).then( function ( res ) {
 			if ( ! res ) { return; }
 			if ( res.success && res.data && res.data.blocked ) {
 				stopped = true; // 차단된 뒤에는 이 페이지에서 더 보고하지 않는다.
@@ -275,7 +365,7 @@
 			vig.pending = false;
 			reports++;
 			if ( reports > MAX_REPORTS ) { stop(); return; }
-			reportClick();
+			reportClick( vig.el );
 		}
 
 		function check() {
@@ -297,7 +387,7 @@
 			counted = ae;
 			reports++;
 			if ( reports > MAX_REPORTS ) { stop(); return; }
-			reportClick();
+			reportClick( ae );
 			// 포커스가 광고 안에 남아 있으면 같은 광고를 또 눌러도 알 길이 없다.
 			// 조금 뒤 포커스를 문서로 한 번 돌려놓아 다음 클릭도 셀 수 있게 한다(광고 동작에는 영향 없음).
 			setTimeout( function () { release( ae ); }, 1500 );
@@ -351,6 +441,7 @@
 			if ( d.hide ) { hide = parseInt( d.hide, 10 ) || hide; }
 			modal = !! ( d.modal && parseInt( d.modal, 10 ) );
 			if ( 'off' === d.state ) { return; } // 로그인 편집자 등 — 추적하지 않음.
+			reportBack(); // 광고를 누르고 같은 탭에서 뒤로 와 이 글이 새로 열렸으면(②).
 
 			// 관리자가 «차단 기록 전체 삭제» 를 했으면 이 브라우저에 적어 둔 차단·클릭도 지운다.
 			var epoch = String( d.epoch || 0 );
